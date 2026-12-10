@@ -5,6 +5,18 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    groups:
+      egui-ecosystem:
+        patterns:
+          - "eframe"
+          - "egui*"
+    ignore:
+      # eframe and egui_plot must share the exact same egui 0.x major version;
+      # skip automated breaking 0.32+ bumps and upgrade them together intentionally.
+      - dependency-name: "eframe"
+        versions: [">=0.32.0"]
+      - dependency-name: "egui_plot"
+        versions: [">=0.32.0"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
