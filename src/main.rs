@@ -1205,6 +1205,7 @@ impl QuantApp {
                         ui.hyperlink_to("Downloads & Free API Key", format!("{WEB_APP_BASE_URL}/downloads"));
                         ui.hyperlink_to("Data API Plans & Pricing", format!("{WEB_APP_BASE_URL}/pricing#data-api"));
                         ui.hyperlink_to("Educational & Risk Disclaimer", format!("{WEB_APP_BASE_URL}/disclaimer"));
+                        ui.hyperlink_to("Star / Contribute on GitHub (MIT)", "https://github.com/Buddha23-RGB/quant-visualizer");
                     },
                 );
 

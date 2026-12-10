@@ -95,6 +95,7 @@ QuantInvests Web App Reference Links
 - Downloads & Free API Key   : https://app.quantinvests.com/downloads
 - Data API Plans & Pricing   : https://app.quantinvests.com/pricing#data-api
 - Risk & Edu Disclaimer      : https://app.quantinvests.com/disclaimer
+- Open-Source GitHub (MIT)   : https://github.com/Buddha23-RGB/quant-visualizer
 
 Important Disclaimer
 --------------------

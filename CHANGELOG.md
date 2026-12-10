@@ -1,3 +1,14 @@
+## [0.1.2] - 2026-12-10
+### Security & Robustness
+- **HTTPS-by-Default & URL/Route Validation:** Plaintext `http://` is blocked by default for credential-bearing endpoints (requires explicit opt-in via `QUANT_ALLOW_INSECURE_HTTP=true` or the UI local-dev checkbox). Base URLs, route overrides, and `{symbol}` path segments are structurally validated and percent-encoded.
+- **HTTP Transport Hardening (`src/provider.rs`):** Enforced bounded timeouts (`8s` connect / `20s` global), disabled HTTP redirects (`max_redirects(0)`), and capped HTTP responses at `10 MiB`.
+- **CSV Formula Injection Guard:** `csv_escape()` neutralizes cells beginning with `=`, `+`, `-`, `@`, `\t`, or `\r` during trade-log export.
+- **Local Input Size Caps & Invalid-Line Reporting:** Added file-size & row/record limits across CSV imports (`25 MiB` / `250k` rows), JSONL trade logs (`50 MiB` / `200k` records), and persisted paper accounts (`10 MiB` / `100k` trades). Malformed JSONL lines are counted and surfaced on startup.
+- **`.env` Sanitization & Permissions:** Strips/rejects newline & control-character injection and writes `.env` with `0600` owner-only permissions on Unix.
+- **Checked Financial Arithmetic & Calendar Dates:** Added safe bounds and checked `i128` micro-dollar arithmetic in `PaperAccount`, mandatory double-entry reconciliation rejection on corrupted JSON loads, and exact Gregorian leap-year validation in CSV date parsing.
+- **O(n) Rolling Analytics & CI Supply-Chain Hardening:** Converted SMA, trend, and synthetic CI windows to `O(n)` rolling accumulators with NaN recovery; pinned GitHub Actions to commit SHAs with minimal `contents: read` permissions.
+- **In-App GitHub Link:** Added `Star / Contribute on GitHub (MIT)` to the top-bar `Web App ▾` dropdown and `QUICKSTART.txt`.
+
 ## [0.1.1] - 2026-12-10
 ### Added
 - Embedded multi-resolution QuantInvests desktop/taskbar icon (`16`–`256px` `.ico` + `VERSIONINFO`) via `build.rs` and `assets/quant-visualizer.rc` (zero extra crate dependencies).

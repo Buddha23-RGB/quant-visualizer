@@ -1,6 +1,6 @@
 [package]
 name = "quant-visualizer"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 license = "MIT"
 description = "Open-source Rust desktop market visualizer, double-entry paper trading simulator, and quantitative analytics workbench"

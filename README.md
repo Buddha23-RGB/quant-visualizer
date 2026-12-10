@@ -10,13 +10,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Buddha23-RGB/quant-visualizer/releases/latest"><img src="https://img.shields.io/badge/release-v0.1.1-00f2c3?style=flat-square" alt="Release v0.1.1" /></a>
+  <a href="https://github.com/Buddha23-RGB/quant-visualizer/releases/latest"><img src="https://img.shields.io/badge/release-v0.1.2-00f2c3?style=flat-square" alt="Release v0.1.2" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT License" /></a>
   <a href="https://github.com/Buddha23-RGB/quant-visualizer/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Buddha23-RGB/quant-visualizer/ci.yml?branch=main&style=flat-square" alt="CI" /></a>
   <a href="https://app.quantinvests.com/downloads"><img src="https://img.shields.io/badge/Free%20Data%20API%20Key-app.quantinvests.com-10b981?style=flat-square" alt="Free Data API Key" /></a>
 </p>
 
-> **Pre-built Windows x86_64 Binary & Free Personal API Key ($0):** Download the verified `v0.1.1` release from [GitHub Releases](https://github.com/Buddha23-RGB/quant-visualizer/releases/latest) or sign in at **[app.quantinvests.com/downloads](https://app.quantinvests.com/downloads)** for a 1-click `.env` with a free personal `qi_...` Data API key (`25` calls/day, `14`-day history, top `5` daily volatility-adjusted risk-parity targets). If this project helps your research, consider giving it a **★ Star**!
+> **Pre-built Windows x86_64 Binary & Free Personal API Key ($0):** Download the verified `v0.1.2` release from [GitHub Releases](https://github.com/Buddha23-RGB/quant-visualizer/releases/latest) or sign in at **[app.quantinvests.com/downloads](https://app.quantinvests.com/downloads)** for a 1-click `.env` with a free personal `qi_...` Data API key (`25` calls/day, `14`-day history, top `5` daily volatility-adjusted risk-parity targets). If this project helps your research, consider giving it a **★ Star**!
 
 ![quant-visualizer Demo](assets/quant-visualizer-demo.gif)
 
