@@ -12,10 +12,33 @@ const MICROS_PER_DOLLAR: f64 = 1_000_000.0;
 
 /// Maximum allowable discrepancy (`$0.0001`, 1/100th of a cent) for double-entry reconciliation.
 pub const AUDIT_TOLERANCE: f64 = 1e-4;
+/// Safe upper bound on a single share price (`$1,000,000,000`) to prevent integer overflow.
+pub const MAX_PRICE_USD: f64 = 1_000_000_000.0;
+/// Safe upper bound on cash / notional amounts (`$1,000,000,000,000`).
+pub const MAX_CASH_USD: f64 = 1_000_000_000_000.0;
+/// Safe upper bound on shares in a single order.
+pub const MAX_SHARES_PER_ORDER: u32 = 100_000_000;
+/// Maximum persisted `.paper_account.json` file size (`10 MiB`).
+pub const MAX_ACCOUNT_FILE_BYTES: u64 = 10 * 1024 * 1024;
+/// Maximum persisted trade entries loaded from `.paper_account.json`.
+pub const MAX_ACCOUNT_TRADES: usize = 100_000;
+
+#[inline]
+fn checked_to_micros(dollars: f64) -> Result<i128, String> {
+    if !dollars.is_finite() || dollars.abs() > MAX_CASH_USD {
+        return Err(format!(
+            "Monetary amount out of safe range (max ${MAX_CASH_USD:.0})"
+        ));
+    }
+    Ok((dollars * MICROS_PER_DOLLAR).round() as i128)
+}
 
 #[inline]
 fn to_micros(dollars: f64) -> i128 {
-    (dollars * MICROS_PER_DOLLAR).round() as i128
+    if !dollars.is_finite() {
+        return 0;
+    }
+    (dollars.clamp(-MAX_CASH_USD, MAX_CASH_USD) * MICROS_PER_DOLLAR).round() as i128
 }
 
 #[inline]
@@ -461,15 +484,31 @@ impl PaperAccount {
         if qty == 0 || !price.is_finite() || price <= 0.0 {
             return Err("Order quantity and price must be positive".to_string());
         }
+        if qty > MAX_SHARES_PER_ORDER {
+            return Err(format!(
+                "Order quantity exceeds maximum allowed ({MAX_SHARES_PER_ORDER} shares)"
+            ));
+        }
+        if price > MAX_PRICE_USD {
+            return Err(format!(
+                "Order price exceeds maximum allowed (${MAX_PRICE_USD:.0})"
+            ));
+        }
         let sym = symbol.trim().to_uppercase();
         if sym.is_empty() {
             return Err("Symbol cannot be empty".to_string());
         }
 
         let price = round_micros(price);
-        let cost_micros = i128::from(qty) * to_micros(price);
+        let price_micros = checked_to_micros(price)?;
+        let cost_micros = i128::from(qty)
+            .checked_mul(price_micros)
+            .ok_or_else(|| "Order notional overflow".to_string())?;
         let cost = from_micros(cost_micros);
-        let cash_micros_before = to_micros(self.cash);
+        if cost > MAX_CASH_USD {
+            return Err("Order notional exceeds safe account limit".to_string());
+        }
+        let cash_micros_before = checked_to_micros(self.cash)?;
 
         let prev_shares = self.shares_of(&sym);
         let prev_avg = self.avg_cost_of(&sym);
@@ -633,12 +672,33 @@ impl PaperAccount {
         if qty == 0 || !price.is_finite() || price <= 0.0 {
             return Err("Order quantity and price must be positive".to_string());
         }
+        if qty > MAX_SHARES_PER_ORDER {
+            return Err(format!(
+                "Order quantity exceeds maximum allowed ({MAX_SHARES_PER_ORDER} shares)"
+            ));
+        }
+        if price > MAX_PRICE_USD {
+            return Err(format!(
+                "Order price exceeds maximum allowed (${MAX_PRICE_USD:.0})"
+            ));
+        }
         let sym = symbol.trim().to_uppercase();
         if sym.is_empty() {
             return Err("Symbol cannot be empty".to_string());
         }
 
         let price = round_micros(price);
+        let price_micros = checked_to_micros(price)?;
+        let checked_proceeds_micros = i128::from(qty)
+            .checked_mul(price_micros)
+            .ok_or_else(|| "Order proceeds overflow".to_string())?;
+        let cash_micros_before = checked_to_micros(self.cash)?;
+        let cash_micros_after_sell = cash_micros_before
+            .checked_add(checked_proceeds_micros)
+            .ok_or_else(|| "Account cash overflow".to_string())?;
+        if from_micros(cash_micros_after_sell) > MAX_CASH_USD {
+            return Err("Order proceeds exceed safe account cash limit".to_string());
+        }
         let prev_shares = self.shares_of(&sym);
         let prev_avg = self.avg_cost_of(&sym);
         let q = i64::from(qty);
@@ -681,9 +741,9 @@ impl PaperAccount {
             0.0
         };
 
-        let proceeds_micros = i128::from(qty) * to_micros(price);
+        let proceeds_micros = checked_proceeds_micros;
         let proceeds = from_micros(proceeds_micros);
-        self.cash = from_micros(to_micros(self.cash) + proceeds_micros);
+        self.cash = from_micros(cash_micros_after_sell);
         self.realized_pnl_total += realized_pnl;
 
         if new_shares == 0 {
@@ -972,10 +1032,63 @@ impl PaperAccount {
     }
 
     pub fn load_from_file(path: &Path) -> Result<Self, String> {
+        let meta =
+            fs::metadata(path).map_err(|e| format!("Failed to inspect {}: {e}", path.display()))?;
+        if meta.len() > MAX_ACCOUNT_FILE_BYTES {
+            return Err(format!(
+                "Paper account file exceeds maximum allowed size ({} MiB)",
+                MAX_ACCOUNT_FILE_BYTES / (1024 * 1024)
+            ));
+        }
         let raw = fs::read_to_string(path)
             .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
         let mut acct: Self =
             serde_json::from_str(&raw).map_err(|e| format!("Invalid paper account JSON: {e}"))?;
+
+        if acct.trades.len() > MAX_ACCOUNT_TRADES {
+            return Err(format!(
+                "Paper account exceeds maximum allowed trade history ({MAX_ACCOUNT_TRADES} entries)"
+            ));
+        }
+        for (name, val) in [
+            ("starting_cash", acct.starting_cash),
+            ("cash", acct.cash),
+            ("realized_pnl_total", acct.realized_pnl_total),
+            ("net_deposits", acct.net_deposits),
+        ] {
+            if !val.is_finite() || val.abs() > MAX_CASH_USD {
+                return Err(format!("Invalid persisted paper account {name}"));
+            }
+        }
+        if acct.starting_cash < 0.0 || acct.cash < -AUDIT_TOLERANCE {
+            return Err(
+                "Persisted paper account has negative cash or starting balance".to_string(),
+            );
+        }
+        for (sym, pos) in &acct.positions {
+            if sym.trim().is_empty()
+                || !pos.avg_cost.is_finite()
+                || pos.avg_cost < 0.0
+                || pos.avg_cost > MAX_PRICE_USD
+                || !pos.last_price.is_finite()
+                || pos.last_price < 0.0
+                || pos.last_price > MAX_PRICE_USD
+            {
+                return Err(format!("Invalid persisted position for '{sym}'"));
+            }
+        }
+        for trade in &acct.trades {
+            if !trade.price.is_finite()
+                || trade.price <= 0.0
+                || trade.price > MAX_PRICE_USD
+                || !trade.notional.is_finite()
+                || trade.notional.abs() > MAX_CASH_USD
+                || trade.qty == 0
+                || trade.qty > MAX_SHARES_PER_ORDER
+            {
+                return Err("Persisted paper trade entry failed bounds validation".to_string());
+            }
+        }
 
         // Seamless migration for legacy `.paper_account.json` files created before
         // `realized_pnl_total` / `net_deposits` / `next_seq_id` were tracked:
@@ -997,6 +1110,14 @@ impl PaperAccount {
                 // Legacy file had deposits/withdrawals before `net_deposits` existed
                 acct.net_deposits = round_micros(acct.cash - post_audit.cash_expected);
             }
+        }
+
+        let final_audit = acct.reconcile("", 0.0);
+        if !final_audit.ok {
+            return Err(format!(
+                "Persisted paper account failed double-entry reconciliation: {}",
+                final_audit.summary
+            ));
         }
         Ok(acct)
     }
@@ -1219,5 +1340,27 @@ mod tests {
 
         assert_eq!(loaded, acct);
         assert!(loaded.reconcile("SPY", 500.0).ok);
+    }
+
+    #[test]
+    fn test_extreme_prices_and_overflow_rejected_safely() {
+        let mut acct = PaperAccount::new(10_000.0);
+        assert!(acct.buy("NVDA", 1, 1e100, 1).is_err());
+        assert!(acct.sell("NVDA", 1, 1e100, 1).is_err());
+        assert!(acct.buy("NVDA", MAX_SHARES_PER_ORDER + 1, 1.0, 1).is_err());
+        assert!((acct.cash - 10_000.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_load_from_file_rejects_tampered_account() {
+        let mut acct = PaperAccount::new(10_000.0);
+        acct.buy("NVDA", 10, 100.0, 1).unwrap();
+        // Tamper with position shares so it diverges from the trade ledger
+        acct.positions.get_mut("NVDA").unwrap().shares = 999;
+        let path = std::env::temp_dir().join("quant_vis_test_tampered_acct.json");
+        acct.save_to_file(&path).unwrap();
+        let res = PaperAccount::load_from_file(&path);
+        let _ = fs::remove_file(&path);
+        assert!(res.is_err());
     }
 }

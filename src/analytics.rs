@@ -31,13 +31,32 @@ pub fn simple_moving_average(prices: &[f64], period: usize) -> Vec<Option<f64>> 
         return vec![None; prices.len()];
     }
     let mut result = Vec::with_capacity(prices.len());
-    for i in 0..prices.len() {
+    let mut rolling_sum = 0.0_f64;
+    let mut non_finite_in_window = 0usize;
+
+    for (i, &price) in prices.iter().enumerate() {
+        if price.is_finite() {
+            rolling_sum += price;
+        } else {
+            non_finite_in_window += 1;
+        }
+        if i >= period {
+            let leaving = prices[i - period];
+            if leaving.is_finite() {
+                rolling_sum -= leaving;
+            } else {
+                non_finite_in_window = non_finite_in_window.saturating_sub(1);
+                if non_finite_in_window == 0 {
+                    rolling_sum = prices[i + 1 - period..=i].iter().sum();
+                }
+            }
+        }
         if i + 1 < period {
             result.push(None);
+        } else if non_finite_in_window > 0 {
+            result.push(Some(f64::NAN));
         } else {
-            let window = &prices[i + 1 - period..=i];
-            let sum: f64 = window.iter().sum();
-            result.push(Some(sum / period as f64));
+            result.push(Some(rolling_sum / period as f64));
         }
     }
     result
@@ -175,15 +194,37 @@ impl TrendRegime {
 pub fn classify_price_trends(prices: &[f64], window: usize) -> Vec<TrendRegime> {
     let w = window.max(2);
     let mut out = Vec::with_capacity(prices.len());
-    for i in 0..prices.len() {
-        let start = (i + 1).saturating_sub(w);
-        let slice = &prices[start..=i];
-        let avg = slice.iter().sum::<f64>() / slice.len() as f64;
+    let mut rolling_sum = 0.0_f64;
+    let mut non_finite_in_window = 0usize;
+
+    for (i, &price) in prices.iter().enumerate() {
+        if price.is_finite() {
+            rolling_sum += price;
+        } else {
+            non_finite_in_window += 1;
+        }
+        if i >= w {
+            let leaving = prices[i - w];
+            if leaving.is_finite() {
+                rolling_sum -= leaving;
+            } else {
+                non_finite_in_window = non_finite_in_window.saturating_sub(1);
+                if non_finite_in_window == 0 {
+                    rolling_sum = prices[i + 1 - w..=i].iter().sum();
+                }
+            }
+        }
+        let len = (i + 1).min(w);
+        if non_finite_in_window > 0 {
+            out.push(TrendRegime::Congested);
+            continue;
+        }
+        let avg = rolling_sum / len as f64;
         if avg <= 0.0 || !avg.is_finite() {
             out.push(TrendRegime::Congested);
             continue;
         }
-        let rel = (prices[i] - avg) / avg;
+        let rel = (price - avg) / avg;
         let synthetic_ci = 100.0 * (rel * 16.0).tanh();
         out.push(TrendRegime::from_ci(synthetic_ci));
     }
@@ -212,18 +253,40 @@ pub fn classify_bar_trends(bars: &[PriceBar], window: usize) -> Vec<TrendRegime>
 pub fn resolve_ci_series(bars: &[PriceBar], window: usize) -> Vec<f64> {
     let w = window.max(2);
     let mut out = Vec::with_capacity(bars.len());
-    for i in 0..bars.len() {
-        if let Some(ci) = bars[i].ci.filter(|v| v.is_finite()) {
+    let mut rolling_sum = 0.0_f64;
+    let mut non_finite_in_window = 0usize;
+
+    for (i, bar) in bars.iter().enumerate() {
+        if bar.close.is_finite() {
+            rolling_sum += bar.close;
+        } else {
+            non_finite_in_window += 1;
+        }
+        if i >= w {
+            let leaving = bars[i - w].close;
+            if leaving.is_finite() {
+                rolling_sum -= leaving;
+            } else {
+                non_finite_in_window = non_finite_in_window.saturating_sub(1);
+                if non_finite_in_window == 0 {
+                    rolling_sum = bars[i + 1 - w..=i].iter().map(|b| b.close).sum();
+                }
+            }
+        }
+        if let Some(ci) = bar.ci.filter(|v| v.is_finite()) {
             out.push(ci);
             continue;
         }
-        let start = (i + 1).saturating_sub(w);
-        let slice = &bars[start..=i];
-        let avg = slice.iter().map(|b| b.close).sum::<f64>() / slice.len() as f64;
+        let len = (i + 1).min(w);
+        if non_finite_in_window > 0 {
+            out.push(0.0);
+            continue;
+        }
+        let avg = rolling_sum / len as f64;
         if avg <= 0.0 || !avg.is_finite() {
             out.push(0.0);
         } else {
-            let rel = (bars[i].close - avg) / avg;
+            let rel = (bar.close - avg) / avg;
             out.push(100.0 * (rel * 16.0).tanh());
         }
     }
@@ -493,5 +556,16 @@ mod tests {
         let (up, down) = sig_mult_markers(&mults, &sig_mults);
         assert_eq!(up, vec![[1.0, 4.0]]);
         assert_eq!(down, vec![[3.0, -5.0], [4.0, -8.0]]);
+    }
+
+    #[test]
+    fn test_rolling_sma_handles_non_finite_recovery() {
+        let prices = vec![10.0, f64::NAN, 20.0, 30.0, 40.0];
+        let sma = simple_moving_average(&prices, 2);
+        assert!(sma[0].is_none());
+        assert!(sma[1].unwrap().is_nan());
+        assert!(sma[2].unwrap().is_nan());
+        assert!((sma[3].unwrap() - 25.0).abs() < 1e-9);
+        assert!((sma[4].unwrap() - 35.0).abs() < 1e-9);
     }
 }

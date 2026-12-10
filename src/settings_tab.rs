@@ -11,6 +11,7 @@ use std::path::Path;
 pub struct SettingsTabState {
     pub profile: ApiProfile,
     pub official_base_url: String,
+    pub allow_insecure_http: bool,
     pub signup_url: String,
     pub settings_url: String,
     pub pricing_url: String,
@@ -43,6 +44,7 @@ impl Default for SettingsTabState {
         let mut s = Self {
             profile: ApiProfile::OfflineMock,
             official_base_url: DEFAULT_OFFICIAL_API_BASE_URL.to_string(),
+            allow_insecure_http: false,
             signup_url: DEFAULT_API_SIGNUP_URL.to_string(),
             settings_url: DEFAULT_API_SETTINGS_URL.to_string(),
             pricing_url: DEFAULT_API_PRICING_URL.to_string(),
@@ -74,6 +76,7 @@ impl SettingsTabState {
     pub fn sync_from_config(&mut self, cfg: &AppConfig) {
         self.profile = cfg.profile;
         self.official_base_url = cfg.official_base_url.clone();
+        self.allow_insecure_http = cfg.allow_insecure_http;
         self.signup_url = cfg.signup_url.clone();
         self.settings_url = cfg.settings_url.clone();
         self.pricing_url = cfg.pricing_url.clone();
@@ -153,6 +156,7 @@ impl SettingsTabState {
         let mut next = base_cfg.clone();
         next.profile = self.profile;
         next.official_base_url = url_or(&self.official_base_url, DEFAULT_OFFICIAL_API_BASE_URL);
+        next.allow_insecure_http = self.allow_insecure_http;
         next.api_base_url = match self.profile {
             ApiProfile::OfflineMock => None,
             ApiProfile::Official => Some(next.official_base_url.clone()),
@@ -404,7 +408,11 @@ pub fn draw_settings_tab(
                             ui.add_space(4.0);
                             ui.colored_label(
                                 egui::Color32::from_rgb(245, 200, 65),
-                                "Warning: plaintext http:// URL — use https://quant-api.quantinvests.com for production keys.",
+                                "Plaintext http:// is blocked by default to protect credentials; use https:// for production keys.",
+                            );
+                            ui.checkbox(
+                                &mut state.allow_insecure_http,
+                                "Allow insecure http:// (local dev only — sends credentials in plaintext)",
                             );
                         }
                     });
@@ -687,19 +695,33 @@ pub fn draw_settings_tab(
                                 )
                                 .clicked()
                             {
-                                action = SettingsTabAction::ApplyInMemory(Box::new(draft.clone()));
+                                match draft.validate_for_use() {
+                                    Ok(()) => {
+                                        action = SettingsTabAction::ApplyInMemory(Box::new(draft.clone()));
+                                    }
+                                    Err(err) => {
+                                        state.feedback = Some((err, true));
+                                    }
+                                }
                             }
 
                             if ui
                                 .button("Save to .env & Apply")
                                 .on_hover_text(format!(
-                                    "Write settings to local gitignored {} and apply immediately.",
+                                    "Writes plaintext credentials to local gitignored {} (0600 on Unix) and applies immediately.",
                                     DEFAULT_ENV_PATH
                                 ))
                                 .clicked()
                             {
-                                action =
-                                    SettingsTabAction::SaveToEnvAndApply(Box::new(draft.clone()));
+                                match draft.validate_for_use() {
+                                    Ok(()) => {
+                                        action =
+                                            SettingsTabAction::SaveToEnvAndApply(Box::new(draft.clone()));
+                                    }
+                                    Err(err) => {
+                                        state.feedback = Some((err, true));
+                                    }
+                                }
                             }
 
                             if ui

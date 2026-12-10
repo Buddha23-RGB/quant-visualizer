@@ -19,7 +19,11 @@ use crate::models::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Mutex;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const HTTP_CONNECT_TIMEOUT_SECS: u64 = 8;
+const HTTP_GLOBAL_TIMEOUT_SECS: u64 = 20;
+const MAX_HTTP_RESPONSE_BYTES: u64 = 10 * 1024 * 1024;
 
 /// Thread-safe data provider interface implemented by both offline mock and REST backends.
 pub trait MarketDataProvider: Send + Sync {
@@ -1000,6 +1004,9 @@ impl RestApiProvider {
         let initial_token = config.api_token.clone();
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
+            .timeout_connect(Some(Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS)))
+            .timeout_global(Some(Duration::from_secs(HTTP_GLOBAL_TIMEOUT_SECS)))
+            .max_redirects(0)
             .build()
             .into();
         let byo_history = if config.has_byo_history() {
@@ -1180,7 +1187,12 @@ impl RestApiProvider {
             .send_json(&LoginRequest { username, password })
             .map_err(|e| format!("Login request failed: {e}"))?;
         let status = resp.status().as_u16();
-        let body_text = resp.body_mut().read_to_string().unwrap_or_default();
+        let body_text = resp
+            .body_mut()
+            .with_config()
+            .limit(MAX_HTTP_RESPONSE_BYTES)
+            .read_to_string()
+            .unwrap_or_default();
         if !(200..=299).contains(&status) {
             return Err(self.format_http_error(&login_url, status, &body_text));
         }
@@ -1233,6 +1245,8 @@ impl RestApiProvider {
         self.update_quota_from_headers(status, resp.headers());
         let body_text = resp
             .body_mut()
+            .with_config()
+            .limit(MAX_HTTP_RESPONSE_BYTES)
             .read_to_string()
             .map_err(|e| format!("Failed reading response from {url}: {e}"))?;
 
@@ -1299,6 +1313,8 @@ impl RestApiProvider {
         self.update_quota_from_headers(status, resp.headers());
         let body_text = resp
             .body_mut()
+            .with_config()
+            .limit(MAX_HTTP_RESPONSE_BYTES)
             .read_to_string()
             .map_err(|e| format!("Failed reading response from {url}: {e}"))?;
         if !(200..=299).contains(&status) {
@@ -1723,6 +1739,9 @@ impl ByoHistoryClient {
     pub fn new(provider: ByoHistoryProvider, api_key: String) -> Self {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
+            .timeout_connect(Some(Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS)))
+            .timeout_global(Some(Duration::from_secs(HTTP_GLOBAL_TIMEOUT_SECS)))
+            .max_redirects(0)
             .build()
             .into();
         Self {
@@ -1794,7 +1813,12 @@ impl ByoHistoryClient {
             .map_err(|e| format!("{vendor_name} BYO request failed: {e}"))?;
 
         let status = resp.status().as_u16();
-        let body = resp.body_mut().read_to_string().unwrap_or_default();
+        let body = resp
+            .body_mut()
+            .with_config()
+            .limit(MAX_HTTP_RESPONSE_BYTES)
+            .read_to_string()
+            .unwrap_or_default();
         if status == 401 || status == 403 {
             return Err(format!(
                 "{vendor_name} rejected your BYO API key (HTTP {status}). Check the key in API Key / Login."

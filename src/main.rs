@@ -281,6 +281,17 @@ impl QuantApp {
         let paper =
             PaperAccount::load_from_file(Path::new(DEFAULT_PAPER_ACCOUNT_PATH)).unwrap_or_default();
         let trade_logger = TradeTrainingLogger::load_jsonl(Path::new(DEFAULT_TRADE_LOG_JSONL));
+        let initial_status_note = if trade_logger.skipped_invalid_lines > 0 {
+            Some(format!(
+                "Trade log warning: skipped {} malformed line(s) (first at line {})",
+                trade_logger.skipped_invalid_lines,
+                trade_logger.first_invalid_line.unwrap_or(1)
+            ))
+        } else if trade_logger.truncated_by_limit {
+            Some("Trade log warning: file exceeded safe load limit and was truncated".to_string())
+        } else {
+            None
+        };
         let starting_cash_input = paper.starting_cash.max(1_000.0);
         let mut login_dialog = LoginDialogState::default();
         login_dialog.sync_from_config(&config);
@@ -348,7 +359,7 @@ impl QuantApp {
             is_online,
             quota_info: None,
             health: None,
-            status_note: None,
+            status_note: initial_status_note,
             last_error: None,
             screener_items: Vec::new(),
             screener_filter: String::new(),
@@ -3267,6 +3278,7 @@ impl eframe::App for QuantApp {
             LoginDialogAction::None => {}
             LoginDialogAction::Apply {
                 official_url,
+                allow_insecure_http,
                 username,
                 password,
                 bearer_token,
@@ -3278,6 +3290,7 @@ impl eframe::App for QuantApp {
                 if !official_url.is_empty() {
                     self.config.official_base_url = official_url;
                 }
+                self.config.allow_insecure_http = allow_insecure_http;
                 if connect_official {
                     self.config.profile = ApiProfile::Official;
                 }

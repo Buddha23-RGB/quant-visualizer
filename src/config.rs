@@ -12,6 +12,131 @@ pub const DEFAULT_TIINGO_API_URL: &str = "https://www.tiingo.com/account/api/tok
 pub const DEFAULT_MASSIVE_API_URL: &str = "https://massive.com/dashboard/keys";
 pub const DEFAULT_CLIENT_HEADER_VALUE: &str = "quant-visualizer";
 
+/// Validates an API base URL (`https://host[:port][/prefix]`).
+///
+/// Rejects plaintext `http://` unless `allow_insecure_http` is explicitly enabled,
+/// as well as embedded credentials (`user:pass@`), whitespace, control characters,
+/// query strings, or fragments.
+pub fn validate_api_base_url(raw: &str, allow_insecure_http: bool) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("API base URL cannot be empty".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("API base URL must not contain whitespace or control characters".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if lower.starts_with("https://") {
+        &trimmed[8..]
+    } else if lower.starts_with("http://") {
+        if !allow_insecure_http {
+            return Err(
+                "Plaintext http:// is blocked by default to protect API credentials; use https:// or explicitly enable 'Allow insecure http://' (QUANT_ALLOW_INSECURE_HTTP=true) for local dev."
+                    .to_string(),
+            );
+        }
+        &trimmed[7..]
+    } else {
+        return Err(
+            "API base URL must start with https:// (or opted-in http:// for local dev)".to_string(),
+        );
+    };
+
+    if rest.is_empty() || rest.contains('?') || rest.contains('#') {
+        return Err("API base URL must contain a valid host without query or fragment".to_string());
+    }
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err(
+            "API base URL must have a valid host and must not embed userinfo (@)".to_string(),
+        );
+    }
+
+    // Validate host[:port] (supporting IPv6 bracketed hosts like [::1]:8080)
+    let (host, port_opt) = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some(close_idx) = after_open.find(']') else {
+            return Err("API base URL has an unclosed IPv6 host bracket".to_string());
+        };
+        let host_part = &after_open[..close_idx];
+        let rem = &after_open[close_idx + 1..];
+        let port = if rem.is_empty() {
+            None
+        } else if let Some(p) = rem.strip_prefix(':') {
+            Some(p)
+        } else {
+            return Err("API base URL has invalid characters after IPv6 host".to_string());
+        };
+        (host_part, port)
+    } else if let Some((h, p)) = authority.rsplit_once(':') {
+        (h, Some(p))
+    } else {
+        (authority, None)
+    };
+
+    if host.is_empty()
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
+    {
+        return Err("API base URL contains an invalid host".to_string());
+    }
+    if let Some(p) = port_opt
+        && p.parse::<u16>().ok().filter(|&n| n > 0).is_none()
+    {
+        return Err("API base URL contains an invalid port number".to_string());
+    }
+
+    Ok(trimmed.to_string())
+}
+
+/// Validates a relative route path template (must start with `/`, no scheme, no `..`, no control chars).
+pub fn validate_route_template(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Route path cannot be empty".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Route path must not contain whitespace or control characters".to_string());
+    }
+    if trimmed.contains("://") || trimmed.starts_with("//") || trimmed.contains("\\") {
+        return Err("Route override must be a relative path, not a full URL".to_string());
+    }
+    let normalized = if trimmed.starts_with('/') {
+        trimmed.to_string()
+    } else {
+        format!("/{trimmed}")
+    };
+    let path_only = normalized.split('?').next().unwrap_or(&normalized);
+    if path_only.split('/').any(|seg| seg == "..") {
+        return Err("Route override must not contain '..' path traversal segments".to_string());
+    }
+    Ok(normalized)
+}
+
+/// Percent-encodes a symbol strictly as a single URL path segment (rejecting traversal/separators).
+pub fn encode_path_segment(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return Err("Symbol cannot be empty or a traversal segment".to_string());
+    }
+    if trimmed.len() > 32
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\' | '?' | '#'))
+    {
+        return Err("Symbol contains invalid URL path characters".to_string());
+    }
+    let mut out = String::with_capacity(trimmed.len());
+    for b in trimmed.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    Ok(out)
+}
+
 /// Active API backend profile.
 ///
 /// Defaults to `OfflineMock` when no URL is configured (zero outbound network calls).
@@ -96,6 +221,7 @@ pub struct AppConfig {
     pub profile: ApiProfile,
     pub api_base_url: Option<String>,
     pub official_base_url: String,
+    pub allow_insecure_http: bool,
     pub signup_url: String,
     pub settings_url: String,
     pub pricing_url: String,
@@ -156,6 +282,7 @@ impl AppConfig {
             },
             api_base_url: base_url,
             official_base_url: official_url,
+            allow_insecure_http: false,
             signup_url: DEFAULT_API_SIGNUP_URL.to_string(),
             settings_url: DEFAULT_API_SETTINGS_URL.to_string(),
             pricing_url: DEFAULT_API_PRICING_URL.to_string(),
@@ -243,6 +370,9 @@ impl AppConfig {
             ApiProfile::Official => raw_base_url.or_else(|| Some(official_base_url.clone())),
         };
         let defaults = Self::official_defaults(effective_base_url.clone());
+        let allow_insecure_http = non_empty("QUANT_ALLOW_INSECURE_HTTP")
+            .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+            .unwrap_or(false);
 
         let tiingo_key = non_empty("TIINGO_API_KEY");
         let massive_key = non_empty("MASSIVE_API_KEY").or_else(|| non_empty("POLYGON_API_KEY"));
@@ -270,6 +400,7 @@ impl AppConfig {
             profile,
             api_base_url: effective_base_url,
             official_base_url,
+            allow_insecure_http,
             signup_url,
             settings_url,
             pricing_url,
@@ -355,41 +486,46 @@ impl AppConfig {
                 .is_some_and(|k| !k.trim().is_empty())
     }
 
-    /// Joins `api_base_url` with a route path template, substituting `{symbol}` if present.
+    /// Joins a validated `api_base_url` with a validated route path template,
+    /// safely percent-encoding `{symbol}` as a URL path segment.
     pub fn build_url(&self, path_template: &str, symbol: Option<&str>) -> Result<String, String> {
-        let base = self
+        let raw_base = self
             .api_base_url
             .as_deref()
             .filter(|u| !u.trim().is_empty())
             .ok_or_else(|| "QUANT_API_BASE_URL is not configured".to_string())?;
+        let base = validate_api_base_url(raw_base, self.allow_insecure_http)?;
+        let safe_template = validate_route_template(path_template)?;
 
         let resolved_path = match symbol {
-            Some(sym) => path_template.replace("{symbol}", sym),
-            None => path_template.to_string(),
+            Some(sym) => {
+                let encoded = encode_path_segment(sym)?;
+                safe_template.replace("{symbol}", &encoded)
+            }
+            None => safe_template,
         };
-        let normalized_path = if resolved_path.starts_with('/') {
-            resolved_path
-        } else {
-            format!("/{resolved_path}")
-        };
-        Ok(format!("{}{}", base.trim_end_matches('/'), normalized_path))
+        Ok(format!("{base}{resolved_path}"))
     }
 
     /// Formats a value safely for `.env` output, double-quoting when it contains
     /// whitespace, `#` (which dotenv parsers treat as comments), or quotes.
     fn format_env_value(raw: &str) -> String {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
+        let sanitized: String = raw
+            .trim()
+            .chars()
+            .filter(|c| !matches!(c, '\r' | '\n' | '\0') && !c.is_control())
+            .collect();
+        if sanitized.is_empty() {
             return String::new();
         }
-        let needs_quotes = trimmed
+        let needs_quotes = sanitized
             .chars()
             .any(|c| c.is_whitespace() || matches!(c, '#' | '"' | '\'' | '\\'));
         if needs_quotes {
-            let escaped = trimmed.replace('\\', "\\\\").replace('"', "\\\"");
+            let escaped = sanitized.replace('\\', "\\\\").replace('"', "\\\"");
             format!("\"{escaped}\"")
         } else {
-            trimmed.to_string()
+            sanitized
         }
     }
 
@@ -424,6 +560,9 @@ impl AppConfig {
                 "QUANT_API_BASE_URL={}",
                 Self::format_env_value(official_url)
             ));
+        }
+        if self.allow_insecure_http {
+            lines.push("QUANT_ALLOW_INSECURE_HTTP=true".to_string());
         }
         lines.push(format!(
             "QUANT_OFFICIAL_API_BASE_URL={}",
@@ -547,10 +686,84 @@ impl AppConfig {
         lines.join("\n")
     }
 
-    /// Writes this configuration to a local `.env` file on disk (explicit user opt-in).
+    /// Validates URLs, routes, and control characters before applying or saving.
+    pub fn validate_for_use(&self) -> Result<(), String> {
+        let check_no_ctrl = |name: &str, val: &str| -> Result<(), String> {
+            if val
+                .chars()
+                .any(|c| matches!(c, '\r' | '\n' | '\0') || c.is_control())
+            {
+                return Err(format!(
+                    "{name} must not contain newline or control characters"
+                ));
+            }
+            Ok(())
+        };
+        if let Some(ref k) = self.api_key {
+            check_no_ctrl("QUANT_API_KEY", k)?;
+        }
+        if let Some(ref t) = self.api_token {
+            check_no_ctrl("QUANT_API_TOKEN", t)?;
+        }
+        if let Some(ref u) = self.api_username {
+            check_no_ctrl("QUANT_API_USERNAME", u)?;
+        }
+        if let Some(ref p) = self.api_password {
+            check_no_ctrl("QUANT_API_PASSWORD", p)?;
+        }
+        if let Some(ref b) = self.byo_history_key {
+            check_no_ctrl("QUANT_BYO_HISTORY_KEY", b)?;
+        }
+        if self.profile == ApiProfile::Official {
+            validate_api_base_url(&self.official_base_url, self.allow_insecure_http)?;
+        }
+        for route in [
+            &self.path_login,
+            &self.path_screener,
+            &self.path_targets,
+            &self.path_history,
+            &self.path_predict,
+            &self.path_breadth,
+            &self.path_tearsheet,
+            &self.path_portfolio,
+            &self.path_telemetry_sample,
+        ] {
+            if !route.trim().is_empty() {
+                validate_route_template(route)?;
+            }
+        }
+        if !self.path_paper_order.trim().is_empty() {
+            validate_route_template(&self.path_paper_order)?;
+        }
+        Ok(())
+    }
+
+    /// Writes this configuration to a local `.env` file on disk (explicit user opt-in)
+    /// with restrictive owner-only permissions (`0600`) on Unix systems.
     pub fn save_to_env_file(&self, path: &Path) -> Result<(), String> {
+        self.validate_for_use()?;
         let content = self.to_env_string(false);
-        fs::write(path, content).map_err(|err| format!("Failed to write {}: {err}", path.display()))
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(path)
+                .map_err(|err| format!("Failed to open {}: {err}", path.display()))?;
+            file.write_all(content.as_bytes())
+                .map_err(|err| format!("Failed to write {}: {err}", path.display()))?;
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            fs::write(path, content)
+                .map_err(|err| format!("Failed to write {}: {err}", path.display()))
+        }
     }
 
     /// Reloads configuration directly from a `.env` file without being shadowed by
@@ -609,6 +822,7 @@ mod tests {
     fn test_online_config_and_url_overrides() {
         let mut vars = HashMap::new();
         vars.insert("QUANT_API_BASE_URL", "http://127.0.0.1:8080/".to_string());
+        vars.insert("QUANT_ALLOW_INSECURE_HTTP", "true".to_string());
         vars.insert("QUANT_API_KEY", "demo-key".to_string());
         vars.insert("QUANT_PATH_HISTORY", "v2/bars/{symbol}".to_string());
 
@@ -749,5 +963,43 @@ mod tests {
         let _ = fs::remove_file(&tmp_path);
 
         assert_eq!(reloaded, cfg);
+    }
+
+    #[test]
+    fn test_url_validation_rejects_plaintext_http_and_bad_routes_by_default() {
+        let mut vars = HashMap::new();
+        vars.insert("QUANT_API_BASE_URL", "http://127.0.0.1:8080".to_string());
+        let cfg = AppConfig::from_lookup(|k| vars.get(k).cloned());
+        assert!(!cfg.allow_insecure_http);
+        assert!(cfg.build_url(&cfg.path_screener, None).is_err());
+
+        assert!(validate_api_base_url("https://quant-api.quantinvests.com", false).is_ok());
+        assert!(
+            validate_api_base_url("https://user:pass@quant-api.quantinvests.com", false).is_err()
+        );
+        assert!(validate_api_base_url("ftp://quant-api.quantinvests.com", true).is_err());
+        assert!(validate_route_template("https://evil.example/steal").is_err());
+        assert!(validate_route_template("/api/v1/../admin").is_err());
+        assert_eq!(encode_path_segment("BRK.B").unwrap(), "BRK.B");
+        assert!(encode_path_segment("../admin").is_err());
+        assert!(encode_path_segment("AAPL?evil=1").is_err());
+    }
+
+    #[test]
+    fn test_env_sanitizes_newlines_and_save_rejects_multiline_secret() {
+        let cfg = AppConfig {
+            api_key: Some(
+                "qi_abc
+INJECTED=1"
+                    .to_string(),
+            ),
+            ..Default::default()
+        };
+        let rendered = cfg.to_env_string(false);
+        assert!(!rendered.contains(
+            "
+INJECTED=1"
+        ));
+        assert!(cfg.validate_for_use().is_err());
     }
 }

@@ -1,8 +1,9 @@
 use crate::config::{
     ApiProfile, AppConfig, ByoHistoryProvider, DEFAULT_MASSIVE_API_URL, DEFAULT_TIINGO_API_URL,
+    validate_api_base_url,
 };
 use crate::csv_import::{
-    CsvImportOptions, CsvImportResult, infer_symbol_from_path, parse_ohlcv_csv,
+    CsvImportOptions, CsvImportResult, MAX_CSV_FILE_BYTES, infer_symbol_from_path, parse_ohlcv_csv,
 };
 use crate::models::SignalDirection;
 use crate::paper_account::OrderPreview;
@@ -27,6 +28,8 @@ pub struct PendingApiOrder {
 pub struct LoginDialogState {
     pub open: bool,
     pub official_url: String,
+    pub allow_insecure_http: bool,
+    pub error: Option<String>,
     pub username: String,
     pub password: String,
     pub bearer_token: String,
@@ -38,6 +41,8 @@ pub struct LoginDialogState {
 impl LoginDialogState {
     pub fn sync_from_config(&mut self, cfg: &AppConfig) {
         self.official_url = cfg.official_base_url.clone();
+        self.allow_insecure_http = cfg.allow_insecure_http;
+        self.error = None;
         self.username = cfg.api_username.clone().unwrap_or_default();
         self.password = cfg.api_password.clone().unwrap_or_default();
         self.bearer_token = cfg.api_token.clone().unwrap_or_default();
@@ -51,6 +56,7 @@ pub enum LoginDialogAction {
     None,
     Apply {
         official_url: String,
+        allow_insecure_http: bool,
         username: Option<String>,
         password: Option<String>,
         bearer_token: Option<String>,
@@ -119,6 +125,23 @@ impl CsvImportDialogState {
             && let Some(sym) = infer_symbol_from_path(path)
         {
             self.symbol_override = sym;
+        }
+        match fs::metadata(path) {
+            Ok(meta) if meta.len() > MAX_CSV_FILE_BYTES => {
+                self.loaded_file_text = None;
+                self.preview = Some(Err(format!(
+                    "File {} exceeds maximum allowed CSV size ({} MiB)",
+                    path.display(),
+                    MAX_CSV_FILE_BYTES / (1024 * 1024)
+                )));
+                return;
+            }
+            Err(err) => {
+                self.loaded_file_text = None;
+                self.preview = Some(Err(format!("Failed to inspect {}: {err}", path.display())));
+                return;
+            }
+            Ok(_) => {}
         }
         match fs::read_to_string(path) {
             Ok(text) => {
@@ -297,8 +320,16 @@ pub fn show_login_dialog(
                 ui.add_space(4.0);
                 ui.colored_label(
                     egui::Color32::from_rgb(245, 200, 65),
-                    "Warning: plaintext http:// URL — use https://quant-api.quantinvests.com for production keys.",
+                    "Plaintext http:// is blocked by default to protect credentials; use https:// for production keys.",
                 );
+                ui.checkbox(
+                    &mut state.allow_insecure_http,
+                    "Allow insecure http:// (local development only — sends credentials in plaintext)",
+                );
+            }
+            if let Some(ref err) = state.error {
+                ui.add_space(4.0);
+                ui.colored_label(egui::Color32::from_rgb(240, 95, 95), err);
             }
 
             ui.add_space(8.0);
@@ -327,17 +358,35 @@ pub fn show_login_dialog(
                         || (username.is_some() && password.is_some());
                     let has_byo = state.byo_history_provider != ByoHistoryProvider::None
                         && byo_history_key.is_some();
-                    action = LoginDialogAction::Apply {
-                        official_url: state.official_url.trim().trim_end_matches('/').to_string(),
-                        username,
-                        password,
-                        bearer_token,
-                        api_key,
-                        byo_history_provider: state.byo_history_provider,
-                        byo_history_key,
-                        connect_official: profile == ApiProfile::OfflineMock
-                            && (has_creds || (!has_byo && !state.official_url.trim().is_empty())),
+                    let connect_official = profile == ApiProfile::OfflineMock
+                        && (has_creds || (!has_byo && !state.official_url.trim().is_empty()));
+                    let trimmed_url = state.official_url.trim().trim_end_matches('/').to_string();
+                    let url_validation = if !trimmed_url.is_empty()
+                        && (profile == ApiProfile::Official || connect_official)
+                    {
+                        validate_api_base_url(&trimmed_url, state.allow_insecure_http)
+                    } else {
+                        Ok(trimmed_url.clone())
                     };
+                    match url_validation {
+                        Ok(valid_url) => {
+                            state.error = None;
+                            action = LoginDialogAction::Apply {
+                                official_url: valid_url,
+                                allow_insecure_http: state.allow_insecure_http,
+                                username,
+                                password,
+                                bearer_token,
+                                api_key,
+                                byo_history_provider: state.byo_history_provider,
+                                byo_history_key,
+                                connect_official,
+                            };
+                        }
+                        Err(err) => {
+                            state.error = Some(err);
+                        }
+                    }
                 }
                 if ui.button("Clear Credentials").clicked() {
                     state.username.clear();

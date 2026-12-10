@@ -3,6 +3,11 @@ use crate::provider::normalize_history_bars;
 use std::collections::BTreeMap;
 use std::path::Path;
 
+/// Maximum local CSV/TSV file size loaded into memory (`25 MiB`).
+pub const MAX_CSV_FILE_BYTES: u64 = 25 * 1024 * 1024;
+/// Maximum number of CSV data rows processed in a single import.
+pub const MAX_CSV_ROWS: usize = 250_000;
+
 /// Options controlling local OHLCV CSV ingestion and accuracy adjustments.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CsvImportOptions {
@@ -88,6 +93,12 @@ pub fn infer_symbol_from_path(path: &Path) -> Option<String> {
 
 /// Parses and structurally audits an OHLCV CSV/TSV string for Historical Replay.
 pub fn parse_ohlcv_csv(input: &str, options: &CsvImportOptions) -> Result<CsvImportResult, String> {
+    if input.len() as u64 > MAX_CSV_FILE_BYTES {
+        return Err(format!(
+            "CSV input exceeds maximum allowed size ({} MiB)",
+            MAX_CSV_FILE_BYTES / (1024 * 1024)
+        ));
+    }
     let cleaned = input.trim_start_matches('\u{feff}');
     let mut lines = cleaned
         .lines()
@@ -121,6 +132,11 @@ pub fn parse_ohlcv_csv(input: &str, options: &CsvImportOptions) -> Result<CsvImp
 
     for line in lines {
         total_data_rows += 1;
+        if total_data_rows > MAX_CSV_ROWS {
+            return Err(format!(
+                "CSV exceeds maximum allowed row count ({MAX_CSV_ROWS} rows)"
+            ));
+        }
         let fields = split_csv_line(line, delimiter);
         let raw_date = fields.get(date_idx).map(|s| s.trim()).unwrap_or("");
         let Some(norm_date) = normalize_date_key(raw_date) else {
@@ -432,6 +448,25 @@ fn parse_num(raw: &str) -> Option<f64> {
     clean.parse::<f64>().ok()
 }
 
+fn is_leap_year(year: i32) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
 fn normalize_date_key(raw: &str) -> Option<String> {
     let s = raw.trim().trim_matches('"');
     if s.len() < 8 {
@@ -450,7 +485,7 @@ fn normalize_date_key(raw: &str) -> Option<String> {
             )
             && (1900..=2100).contains(&y)
             && (1..=12).contains(&m)
-            && (1..=31).contains(&d)
+            && (1..=days_in_month(y, m)).contains(&d)
         {
             return Some(format!("{y:04}-{m:02}-{d:02}"));
         }
@@ -467,7 +502,7 @@ fn normalize_date_key(raw: &str) -> Option<String> {
         )
         && (1900..=2100).contains(&y)
         && (1..=12).contains(&m)
-        && (1..=31).contains(&d)
+        && (1..=days_in_month(y, m)).contains(&d)
     {
         return Some(format!("{y:04}-{m:02}-{d:02}"));
     }
@@ -561,5 +596,26 @@ date;open;high;low;close;volume
         assert_eq!(res.audit.extreme_jump_dates.len(), 1);
         assert_eq!(res.audit.date_gaps_over_7d, 1);
         assert!(!res.audit.is_clean());
+    }
+
+    #[test]
+    fn test_normalize_date_rejects_impossible_calendar_dates_and_validates_leap_years() {
+        assert_eq!(
+            normalize_date_key("2024-02-29").as_deref(),
+            Some("2024-02-29")
+        );
+        assert_eq!(
+            normalize_date_key("2000-02-29").as_deref(),
+            Some("2000-02-29")
+        );
+        assert_eq!(normalize_date_key("2025-02-29"), None);
+        assert_eq!(normalize_date_key("1900-02-29"), None);
+        assert_eq!(normalize_date_key("2026-04-31"), None);
+        assert_eq!(normalize_date_key("2026-02-30"), None);
+        assert_eq!(normalize_date_key("02/29/2025"), None);
+        assert_eq!(
+            normalize_date_key("02/29/2024").as_deref(),
+            Some("2024-02-29")
+        );
     }
 }

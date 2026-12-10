@@ -71,9 +71,17 @@ impl TrainingLogStats {
 
 /// Append-only JSONL trade execution logger with in-memory cache and CSV export
 /// for offline ML / RL model training and Companion Agent replay.
+/// Maximum JSONL trade-log file size loaded into memory (`50 MiB`).
+pub const MAX_TRADE_LOG_BYTES: u64 = 50 * 1024 * 1024;
+/// Maximum number of trade-log records loaded into memory.
+pub const MAX_TRADE_LOG_RECORDS: usize = 200_000;
+
 #[derive(Debug, Clone, Default)]
 pub struct TradeTrainingLogger {
     pub records: Vec<TrainingTradeRecord>,
+    pub skipped_invalid_lines: usize,
+    pub first_invalid_line: Option<usize>,
+    pub truncated_by_limit: bool,
 }
 
 impl TradeTrainingLogger {
@@ -84,17 +92,52 @@ impl TradeTrainingLogger {
             .unwrap_or(0)
     }
 
-    /// Loads existing JSONL records from `path` (missing file returns an empty logger).
+    /// Loads existing JSONL records from `path` (missing file returns an empty logger),
+    /// enforcing file-size/record caps and tracking any malformed lines instead of silently dropping them.
     pub fn load_jsonl(path: &Path) -> Self {
+        let Ok(meta) = fs::metadata(path) else {
+            return Self::default();
+        };
+        if meta.len() > MAX_TRADE_LOG_BYTES {
+            return Self {
+                records: Vec::new(),
+                skipped_invalid_lines: 0,
+                first_invalid_line: None,
+                truncated_by_limit: true,
+            };
+        }
         let Ok(raw) = fs::read_to_string(path) else {
             return Self::default();
         };
-        let records = raw
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .filter_map(|line| serde_json::from_str::<TrainingTradeRecord>(line).ok())
-            .collect();
-        Self { records }
+        let mut records = Vec::new();
+        let mut skipped_invalid_lines = 0usize;
+        let mut first_invalid_line = None;
+        let mut truncated_by_limit = false;
+
+        for (idx, line) in raw.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            if records.len() >= MAX_TRADE_LOG_RECORDS {
+                truncated_by_limit = true;
+                break;
+            }
+            match serde_json::from_str::<TrainingTradeRecord>(line) {
+                Ok(rec) => records.push(rec),
+                Err(_) => {
+                    skipped_invalid_lines += 1;
+                    if first_invalid_line.is_none() {
+                        first_invalid_line = Some(idx + 1);
+                    }
+                }
+            }
+        }
+        Self {
+            records,
+            skipped_invalid_lines,
+            first_invalid_line,
+            truncated_by_limit,
+        }
     }
 
     /// Appends a single record to memory and to the append-only JSONL file on disk.
@@ -200,11 +243,27 @@ impl TradeTrainingLogger {
     }
 }
 
+/// Escapes a text field for CSV export and neutralizes spreadsheet formula injection
+/// (fields starting with `=`, `+`, `-`, `@`, `\t`, or `\r`).
 fn csv_escape(raw: &str) -> String {
-    if raw.contains(',') || raw.contains('"') || raw.contains('\n') {
-        format!("\"{}\"", raw.replace('"', "\"\""))
+    let trimmed_start = raw.trim_start_matches(' ');
+    let needs_formula_guard = raw
+        .chars()
+        .next()
+        .is_some_and(|c| matches!(c, '=' | '+' | '-' | '@' | '\t' | '\r'))
+        || trimmed_start
+            .chars()
+            .next()
+            .is_some_and(|c| matches!(c, '=' | '+' | '-' | '@'));
+    let safe = if needs_formula_guard {
+        format!("'{raw}")
     } else {
         raw.to_string()
+    };
+    if safe.contains(',') || safe.contains('"') || safe.contains('\n') || safe.contains('\r') {
+        format!("\"{}\"", safe.replace('"', "\"\""))
+    } else {
+        safe
     }
 }
 
@@ -282,5 +341,32 @@ mod tests {
 
         let _ = fs::remove_file(&jsonl_path);
         let _ = fs::remove_file(&csv_path);
+    }
+
+    #[test]
+    fn test_csv_escape_neutralizes_formula_injection() {
+        assert_eq!(csv_escape("=CMD|' /C calc'!A0"), "'=CMD|' /C calc'!A0");
+        assert_eq!(csv_escape("+SUM(A1:A2)"), "'+SUM(A1:A2)");
+        assert_eq!(csv_escape("-2+3"), "'-2+3");
+        assert_eq!(csv_escape("@SUM(1,2)"), r#""'@SUM(1,2)""#);
+        assert_eq!(csv_escape("  =1+1"), "'  =1+1");
+        assert_eq!(csv_escape("NVDA"), "NVDA");
+    }
+
+    #[test]
+    fn test_load_jsonl_surfaces_invalid_lines() {
+        let dir = std::env::temp_dir();
+        let path = dir.join("quant_vis_test_bad_lines.jsonl");
+        let valid = serde_json::to_string(&sample_record("BUY", 0, 10, 0.0)).unwrap();
+        fs::write(
+            &path,
+            format!("{valid}\nnot-valid-json\n{valid}\n{{broken\n"),
+        )
+        .unwrap();
+        let loaded = TradeTrainingLogger::load_jsonl(&path);
+        let _ = fs::remove_file(&path);
+        assert_eq!(loaded.records.len(), 2);
+        assert_eq!(loaded.skipped_invalid_lines, 2);
+        assert_eq!(loaded.first_invalid_line, Some(2));
     }
 }
