@@ -1,0 +1,13 @@
+/target
+/dist
+.env
+.env.*
+!.env.example
+.companion_memory.json
+.paper_account.json
+.trade_training_log.jsonl
+.trade_training_log.csv
+.localminds/
+.agents/
+.mindgraph/
+*.lnk

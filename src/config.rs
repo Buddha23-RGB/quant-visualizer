@@ -1,0 +1,753 @@
+use std::collections::HashMap;
+use std::env;
+use std::fs;
+use std::path::Path;
+
+pub const DEFAULT_ENV_PATH: &str = ".env";
+pub const DEFAULT_OFFICIAL_API_BASE_URL: &str = "https://quant-api.quantinvests.com";
+pub const DEFAULT_API_SIGNUP_URL: &str = "https://app.quantinvests.com/welcome";
+pub const DEFAULT_API_SETTINGS_URL: &str = "https://app.quantinvests.com/settings";
+pub const DEFAULT_API_PRICING_URL: &str = "https://app.quantinvests.com/pricing#data-api";
+pub const DEFAULT_TIINGO_API_URL: &str = "https://www.tiingo.com/account/api/token";
+pub const DEFAULT_MASSIVE_API_URL: &str = "https://massive.com/dashboard/keys";
+pub const DEFAULT_CLIENT_HEADER_VALUE: &str = "quant-visualizer";
+
+/// Active API backend profile.
+///
+/// Defaults to `OfflineMock` when no URL is configured (zero outbound network calls).
+/// Switching to `Official` connects to `https://quant-api.quantinvests.com` (or a custom URL
+/// via `QUANT_API_BASE_URL` or the in-app API Key & Connection dialog).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ApiProfile {
+    #[default]
+    OfflineMock,
+    /// QuantInvests Official REST API (or custom-configured REST endpoint)
+    Official,
+}
+
+/// Optional Bring-Your-Own-Key (BYO) provider strictly for raw Historical OHLCV bars
+/// (0 calls/pings to QuantInvests; subject to the user's chosen vendor terms).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ByoHistoryProvider {
+    #[default]
+    None,
+    Tiingo,
+    Massive,
+}
+
+impl ByoHistoryProvider {
+    pub fn from_str_opt(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "none" | "off" | "disabled" => Some(Self::None),
+            "tiingo" => Some(Self::Tiingo),
+            "massive" | "polygon" | "polygon.io" => Some(Self::Massive),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "Disabled (use active profile)",
+            Self::Tiingo => "Tiingo (BYO Key)",
+            Self::Massive => "Massive / Polygon.io (BYO Key)",
+        }
+    }
+
+    pub fn env_value(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Tiingo => "tiingo",
+            Self::Massive => "massive",
+        }
+    }
+}
+
+impl ApiProfile {
+    pub fn from_str_opt(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "offline" | "mock" | "offline_mock" => Some(Self::OfflineMock),
+            "official" | "quantinvests" | "prod" | "production" | "online" | "custom"
+            | "generic" => Some(Self::Official),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OfflineMock => "Offline Mock",
+            Self::Official => "Official API",
+        }
+    }
+
+    pub fn env_value(self) -> &'static str {
+        match self {
+            Self::OfflineMock => "offline",
+            Self::Official => "official",
+        }
+    }
+}
+
+/// Runtime configuration loaded from `.env` and environment variables.
+///
+/// When `profile == ApiProfile::OfflineMock` or `api_base_url` is `None`/empty,
+/// the application runs purely in built-in offline mock mode without network calls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppConfig {
+    pub profile: ApiProfile,
+    pub api_base_url: Option<String>,
+    pub official_base_url: String,
+    pub signup_url: String,
+    pub settings_url: String,
+    pub pricing_url: String,
+    pub api_key: Option<String>,
+    pub api_token: Option<String>,
+    pub api_username: Option<String>,
+    pub api_password: Option<String>,
+
+    // Optional BYO third-party historical OHLCV key (0 QuantInvests API calls)
+    pub byo_history_provider: ByoHistoryProvider,
+    pub byo_history_key: Option<String>,
+
+    // Core Data API routes
+    pub path_login: String,
+    pub path_screener: String,
+    pub path_targets: String,
+    pub path_history: String,
+    pub path_predict: String,
+    pub path_portfolio: String,
+    pub path_paper_order: String,
+
+    // Extended Analytics, Macro, Risk & Telemetry routes
+    pub path_health: String,
+    pub path_symbol_context: String,
+    pub path_symbol_signals: String,
+    pub path_breadth: String,
+    pub path_sentiment: String,
+    pub path_ags_weights: String,
+    pub path_macro_waves: String,
+    pub path_tearsheet: String,
+    pub path_rebalance: String,
+    pub path_var_mc: String,
+    pub path_fama_french: String,
+    pub path_efficient_frontier: String,
+    pub path_kelly: String,
+    pub path_window_sweep: String,
+    pub path_orderbook: String,
+    pub path_vol_surface: String,
+    pub path_telemetry_sample: String,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self::official_defaults(None)
+    }
+}
+
+impl AppConfig {
+    fn official_defaults(base_url: Option<String>) -> Self {
+        let official_url = base_url
+            .clone()
+            .unwrap_or_else(|| DEFAULT_OFFICIAL_API_BASE_URL.to_string());
+        Self {
+            profile: if base_url.is_some() {
+                ApiProfile::Official
+            } else {
+                ApiProfile::OfflineMock
+            },
+            api_base_url: base_url,
+            official_base_url: official_url,
+            signup_url: DEFAULT_API_SIGNUP_URL.to_string(),
+            settings_url: DEFAULT_API_SETTINGS_URL.to_string(),
+            pricing_url: DEFAULT_API_PRICING_URL.to_string(),
+            api_key: None,
+            api_token: None,
+            api_username: None,
+            api_password: None,
+            byo_history_provider: ByoHistoryProvider::None,
+            byo_history_key: None,
+            path_login: "/auth/login".to_string(),
+            path_screener: "/api/v1/screener/signals".to_string(),
+            path_targets: "/api/v1/signals/targets".to_string(),
+            path_history: "/api/v1/data/historical/{symbol}?days_back=90".to_string(),
+            path_predict: "/api/v1/live/signal/{symbol}".to_string(),
+            path_portfolio: "/api/v1/portfolio/tearsheet".to_string(),
+            path_paper_order: String::new(),
+            path_health: "/health".to_string(),
+            path_symbol_context: "/market/{symbol}/context".to_string(),
+            path_symbol_signals: "/market/{symbol}/signals".to_string(),
+            path_breadth: "/api/v1/data/breadth".to_string(),
+            path_sentiment: "/market/sentiment".to_string(),
+            path_ags_weights: "/market/weights".to_string(),
+            path_macro_waves: "/market/macro-waves".to_string(),
+            path_tearsheet: "/api/v1/portfolio/tearsheet".to_string(),
+            path_rebalance: "/api/v1/signals/targets".to_string(),
+            path_var_mc: "/risk/var-monte-carlo".to_string(),
+            path_fama_french: "/factors/fama-french".to_string(),
+            path_efficient_frontier: "/risk/efficient-frontier".to_string(),
+            path_kelly: "/risk/kelly-criterion".to_string(),
+            path_window_sweep: "/analytics/window-sweep".to_string(),
+            path_orderbook: "/market/{symbol}/orderbook".to_string(),
+            path_vol_surface: "/market/{symbol}/volatility-surface".to_string(),
+            path_telemetry_sample: "/api/telemetry/trade-sample".to_string(),
+        }
+    }
+
+    /// Loads `.env` if present and builds configuration from environment variables.
+    pub fn from_env() -> Self {
+        dotenvy::dotenv().ok();
+        Self::from_lookup(|key| env::var(key).ok())
+    }
+
+    /// Builds configuration from a custom key-lookup closure (useful for testing).
+    pub fn from_lookup<F>(lookup: F) -> Self
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        let non_empty = |key: &str| -> Option<String> {
+            lookup(key)
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        let path_or = |key: &str, default: &str| -> String {
+            non_empty(key).unwrap_or_else(|| default.to_string())
+        };
+
+        let explicit_profile =
+            non_empty("QUANT_API_PROFILE").and_then(|v| ApiProfile::from_str_opt(&v));
+        let raw_base_url =
+            non_empty("QUANT_API_BASE_URL").map(|u| u.trim_end_matches('/').to_string());
+        let official_base_url = non_empty("QUANT_OFFICIAL_API_BASE_URL")
+            .map(|u| u.trim_end_matches('/').to_string())
+            .or_else(|| raw_base_url.clone())
+            .unwrap_or_else(|| DEFAULT_OFFICIAL_API_BASE_URL.to_string());
+        let signup_url = non_empty("QUANT_API_SIGNUP_URL")
+            .map(|u| u.trim_end_matches('/').to_string())
+            .unwrap_or_else(|| DEFAULT_API_SIGNUP_URL.to_string());
+        let settings_url = non_empty("QUANT_API_SETTINGS_URL")
+            .map(|u| u.trim_end_matches('/').to_string())
+            .unwrap_or_else(|| DEFAULT_API_SETTINGS_URL.to_string());
+        let pricing_url = non_empty("QUANT_API_PRICING_URL")
+            .map(|u| u.trim_end_matches('/').to_string())
+            .unwrap_or_else(|| DEFAULT_API_PRICING_URL.to_string());
+
+        let profile = match explicit_profile {
+            Some(p) => p,
+            None => match raw_base_url {
+                None => ApiProfile::OfflineMock,
+                Some(_) => ApiProfile::Official,
+            },
+        };
+
+        let effective_base_url = match profile {
+            ApiProfile::OfflineMock => None,
+            ApiProfile::Official => raw_base_url.or_else(|| Some(official_base_url.clone())),
+        };
+        let defaults = Self::official_defaults(effective_base_url.clone());
+
+        let tiingo_key = non_empty("TIINGO_API_KEY");
+        let massive_key = non_empty("MASSIVE_API_KEY").or_else(|| non_empty("POLYGON_API_KEY"));
+        let byo_explicit = non_empty("QUANT_BYO_HISTORY_PROVIDER")
+            .and_then(|v| ByoHistoryProvider::from_str_opt(&v));
+        let byo_history_provider = match byo_explicit {
+            Some(p) => p,
+            None => {
+                if tiingo_key.is_some() {
+                    ByoHistoryProvider::Tiingo
+                } else if massive_key.is_some() {
+                    ByoHistoryProvider::Massive
+                } else {
+                    ByoHistoryProvider::None
+                }
+            }
+        };
+        let byo_history_key = non_empty("QUANT_BYO_HISTORY_KEY").or(match byo_history_provider {
+            ByoHistoryProvider::None => None,
+            ByoHistoryProvider::Tiingo => tiingo_key,
+            ByoHistoryProvider::Massive => massive_key,
+        });
+
+        Self {
+            profile,
+            api_base_url: effective_base_url,
+            official_base_url,
+            signup_url,
+            settings_url,
+            pricing_url,
+            api_key: non_empty("QUANT_API_KEY").or_else(|| non_empty("QUANTINVESTS_API_KEY")),
+            api_token: non_empty("QUANT_API_TOKEN"),
+            api_username: non_empty("QUANT_API_USERNAME"),
+            api_password: non_empty("QUANT_API_PASSWORD"),
+            byo_history_provider,
+            byo_history_key,
+            path_login: path_or("QUANT_PATH_LOGIN", &defaults.path_login),
+            path_screener: path_or("QUANT_PATH_SCREENER", &defaults.path_screener),
+            path_targets: path_or("QUANT_PATH_TARGETS", &defaults.path_targets),
+            path_history: path_or("QUANT_PATH_HISTORY", &defaults.path_history),
+            path_predict: path_or("QUANT_PATH_PREDICT", &defaults.path_predict),
+            path_portfolio: path_or("QUANT_PATH_PORTFOLIO", &defaults.path_portfolio),
+            path_paper_order: path_or("QUANT_PATH_PAPER_ORDER", &defaults.path_paper_order),
+            path_health: path_or("QUANT_PATH_HEALTH", &defaults.path_health),
+            path_symbol_context: path_or(
+                "QUANT_PATH_SYMBOL_CONTEXT",
+                &defaults.path_symbol_context,
+            ),
+            path_symbol_signals: path_or(
+                "QUANT_PATH_SYMBOL_SIGNALS",
+                &defaults.path_symbol_signals,
+            ),
+            path_breadth: path_or("QUANT_PATH_BREADTH", &defaults.path_breadth),
+            path_sentiment: path_or("QUANT_PATH_SENTIMENT", &defaults.path_sentiment),
+            path_ags_weights: path_or("QUANT_PATH_AGS_WEIGHTS", &defaults.path_ags_weights),
+            path_macro_waves: path_or("QUANT_PATH_MACRO_WAVES", &defaults.path_macro_waves),
+            path_tearsheet: path_or("QUANT_PATH_TEARSHEET", &defaults.path_tearsheet),
+            path_rebalance: path_or("QUANT_PATH_REBALANCE", &defaults.path_rebalance),
+            path_var_mc: path_or("QUANT_PATH_VAR_MC", &defaults.path_var_mc),
+            path_fama_french: path_or("QUANT_PATH_FAMA_FRENCH", &defaults.path_fama_french),
+            path_efficient_frontier: path_or(
+                "QUANT_PATH_EFFICIENT_FRONTIER",
+                &defaults.path_efficient_frontier,
+            ),
+            path_kelly: path_or("QUANT_PATH_KELLY", &defaults.path_kelly),
+            path_window_sweep: path_or("QUANT_PATH_WINDOW_SWEEP", &defaults.path_window_sweep),
+            path_orderbook: path_or("QUANT_PATH_ORDERBOOK", &defaults.path_orderbook),
+            path_vol_surface: path_or("QUANT_PATH_VOL_SURFACE", &defaults.path_vol_surface),
+            path_telemetry_sample: path_or(
+                "QUANT_PATH_TELEMETRY_SAMPLE",
+                &defaults.path_telemetry_sample,
+            ),
+        }
+    }
+
+    /// Creates a new configuration switched to `target` profile at runtime,
+    /// preserving credentials, route overrides, signup URL, and saved base URL.
+    pub fn switched_to(&self, target: ApiProfile) -> Self {
+        let mut next = self.clone();
+        next.profile = target;
+        next.api_base_url = match target {
+            ApiProfile::OfflineMock => None,
+            ApiProfile::Official => Some(self.official_base_url.clone()),
+        };
+        next
+    }
+
+    /// Returns `true` only when an online profile is active and `api_base_url` is non-empty.
+    pub fn is_online_configured(&self) -> bool {
+        self.profile != ApiProfile::OfflineMock
+            && self
+                .api_base_url
+                .as_deref()
+                .is_some_and(|u| !u.trim().is_empty())
+    }
+
+    /// Returns `true` when an API key, JWT token, or username+password are configured.
+    pub fn has_auth_credentials(&self) -> bool {
+        self.api_key.is_some()
+            || self.api_token.is_some()
+            || (self.api_username.is_some() && self.api_password.is_some())
+    }
+
+    /// Returns `true` when a third-party BYO historical OHLCV provider & key are configured.
+    pub fn has_byo_history(&self) -> bool {
+        self.byo_history_provider != ByoHistoryProvider::None
+            && self
+                .byo_history_key
+                .as_deref()
+                .is_some_and(|k| !k.trim().is_empty())
+    }
+
+    /// Joins `api_base_url` with a route path template, substituting `{symbol}` if present.
+    pub fn build_url(&self, path_template: &str, symbol: Option<&str>) -> Result<String, String> {
+        let base = self
+            .api_base_url
+            .as_deref()
+            .filter(|u| !u.trim().is_empty())
+            .ok_or_else(|| "QUANT_API_BASE_URL is not configured".to_string())?;
+
+        let resolved_path = match symbol {
+            Some(sym) => path_template.replace("{symbol}", sym),
+            None => path_template.to_string(),
+        };
+        let normalized_path = if resolved_path.starts_with('/') {
+            resolved_path
+        } else {
+            format!("/{resolved_path}")
+        };
+        Ok(format!("{}{}", base.trim_end_matches('/'), normalized_path))
+    }
+
+    /// Formats a value safely for `.env` output, double-quoting when it contains
+    /// whitespace, `#` (which dotenv parsers treat as comments), or quotes.
+    fn format_env_value(raw: &str) -> String {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        let needs_quotes = trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '#' | '"' | '\'' | '\\'));
+        if needs_quotes {
+            let escaped = trimmed.replace('\\', "\\\\").replace('"', "\\\"");
+            format!("\"{escaped}\"")
+        } else {
+            trimmed.to_string()
+        }
+    }
+
+    fn format_secret_value(secret: Option<&str>, redact: bool) -> String {
+        match secret.map(str::trim).filter(|s| !s.is_empty()) {
+            None => String::new(),
+            Some(v) if redact => {
+                let char_count = v.chars().count();
+                if char_count <= 8 {
+                    "********".to_string()
+                } else {
+                    let prefix: String = v.chars().take(4).collect();
+                    let suffix: String = v.chars().skip(char_count - 4).collect();
+                    format!("{prefix}...{suffix}")
+                }
+            }
+            Some(v) => Self::format_env_value(v),
+        }
+    }
+
+    /// Renders this configuration as a clean, valid `.env` file matching `.env.example`.
+    /// Set `redact_secrets = true` for safe on-screen previews.
+    pub fn to_env_string(&self, redact_secrets: bool) -> String {
+        let defaults = Self::official_defaults(None);
+        let mut lines = Vec::new();
+        lines.push("# Generated by quant-visualizer Settings tab (local & gitignored)".to_string());
+        lines.push(format!("QUANT_API_PROFILE={}", self.profile.env_value()));
+
+        let official_url = self.official_base_url.trim().trim_end_matches('/');
+        if official_url != DEFAULT_OFFICIAL_API_BASE_URL && !official_url.is_empty() {
+            lines.push(format!(
+                "QUANT_API_BASE_URL={}",
+                Self::format_env_value(official_url)
+            ));
+        }
+        lines.push(format!(
+            "QUANT_OFFICIAL_API_BASE_URL={}",
+            Self::format_env_value(if official_url.is_empty() {
+                DEFAULT_OFFICIAL_API_BASE_URL
+            } else {
+                official_url
+            })
+        ));
+        lines.push(format!(
+            "QUANT_API_SIGNUP_URL={}",
+            Self::format_env_value(&self.signup_url)
+        ));
+        lines.push(format!(
+            "QUANT_API_SETTINGS_URL={}",
+            Self::format_env_value(&self.settings_url)
+        ));
+        lines.push(format!(
+            "QUANT_API_PRICING_URL={}",
+            Self::format_env_value(&self.pricing_url)
+        ));
+
+        lines.push(String::new());
+        lines.push("# Official API Credentials".to_string());
+        lines.push(format!(
+            "QUANT_API_KEY={}",
+            Self::format_secret_value(self.api_key.as_deref(), redact_secrets)
+        ));
+        lines.push(format!(
+            "QUANT_API_TOKEN={}",
+            Self::format_secret_value(self.api_token.as_deref(), redact_secrets)
+        ));
+        lines.push(format!(
+            "QUANT_API_USERNAME={}",
+            self.api_username
+                .as_deref()
+                .map(Self::format_env_value)
+                .unwrap_or_default()
+        ));
+        lines.push(format!(
+            "QUANT_API_PASSWORD={}",
+            Self::format_secret_value(self.api_password.as_deref(), redact_secrets)
+        ));
+
+        lines.push(String::new());
+        lines.push("# Optional BYO Historical OHLCV Feed (0 QuantInvests Calls)".to_string());
+        lines.push(format!(
+            "QUANT_BYO_HISTORY_PROVIDER={}",
+            self.byo_history_provider.env_value()
+        ));
+        lines.push(format!(
+            "QUANT_BYO_HISTORY_KEY={}",
+            Self::format_secret_value(self.byo_history_key.as_deref(), redact_secrets)
+        ));
+
+        let route_pairs: [(&str, &str, &str); 10] = [
+            ("QUANT_PATH_LOGIN", &self.path_login, &defaults.path_login),
+            (
+                "QUANT_PATH_SCREENER",
+                &self.path_screener,
+                &defaults.path_screener,
+            ),
+            (
+                "QUANT_PATH_TARGETS",
+                &self.path_targets,
+                &defaults.path_targets,
+            ),
+            (
+                "QUANT_PATH_HISTORY",
+                &self.path_history,
+                &defaults.path_history,
+            ),
+            (
+                "QUANT_PATH_PREDICT",
+                &self.path_predict,
+                &defaults.path_predict,
+            ),
+            (
+                "QUANT_PATH_BREADTH",
+                &self.path_breadth,
+                &defaults.path_breadth,
+            ),
+            (
+                "QUANT_PATH_TEARSHEET",
+                &self.path_tearsheet,
+                &defaults.path_tearsheet,
+            ),
+            (
+                "QUANT_PATH_PORTFOLIO",
+                &self.path_portfolio,
+                &defaults.path_portfolio,
+            ),
+            (
+                "QUANT_PATH_TELEMETRY_SAMPLE",
+                &self.path_telemetry_sample,
+                &defaults.path_telemetry_sample,
+            ),
+            (
+                "QUANT_PATH_PAPER_ORDER",
+                &self.path_paper_order,
+                &defaults.path_paper_order,
+            ),
+        ];
+
+        let mut custom_routes = Vec::new();
+        for (env_key, actual, default_val) in route_pairs {
+            if actual.trim() != default_val {
+                custom_routes.push(format!(
+                    "{env_key}={}",
+                    Self::format_env_value(actual.trim())
+                ));
+            }
+        }
+        if !custom_routes.is_empty() {
+            lines.push(String::new());
+            lines.push("# Route Path Overrides".to_string());
+            lines.extend(custom_routes);
+        }
+
+        lines.push(String::new());
+        lines.join("\n")
+    }
+
+    /// Writes this configuration to a local `.env` file on disk (explicit user opt-in).
+    pub fn save_to_env_file(&self, path: &Path) -> Result<(), String> {
+        let content = self.to_env_string(false);
+        fs::write(path, content).map_err(|err| format!("Failed to write {}: {err}", path.display()))
+    }
+
+    /// Reloads configuration directly from a `.env` file without being shadowed by
+    /// stale startup process environment variables.
+    pub fn reload_from_env_file(path: &Path) -> Result<Self, String> {
+        let iter = dotenvy::from_path_iter(path)
+            .map_err(|err| format!("Failed to read {}: {err}", path.display()))?;
+        let mut vars = HashMap::new();
+        for item in iter {
+            let (k, v) =
+                item.map_err(|err| format!("Invalid line in {}: {err}", path.display()))?;
+            vars.insert(k, v);
+        }
+        Ok(Self::from_lookup(|k| vars.get(k).cloned()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_default_is_offline_mode() {
+        let cfg = AppConfig::from_lookup(|_| None);
+        assert_eq!(cfg.profile, ApiProfile::OfflineMock);
+        assert!(!cfg.is_online_configured());
+        assert_eq!(cfg.official_base_url, "https://quant-api.quantinvests.com");
+        assert_eq!(cfg.signup_url, "https://app.quantinvests.com/welcome");
+        assert_eq!(cfg.settings_url, "https://app.quantinvests.com/settings");
+        assert_eq!(
+            cfg.pricing_url,
+            "https://app.quantinvests.com/pricing#data-api"
+        );
+        assert_eq!(cfg.path_login, "/auth/login");
+        assert_eq!(cfg.path_screener, "/api/v1/screener/signals");
+        assert_eq!(cfg.path_targets, "/api/v1/signals/targets");
+        assert_eq!(
+            cfg.path_history,
+            "/api/v1/data/historical/{symbol}?days_back=90"
+        );
+        assert_eq!(cfg.path_predict, "/api/v1/live/signal/{symbol}");
+        assert_eq!(cfg.path_portfolio, "/api/v1/portfolio/tearsheet");
+        assert_eq!(cfg.path_telemetry_sample, "/api/telemetry/trade-sample");
+        assert!(cfg.build_url(&cfg.path_screener, None).is_err());
+    }
+
+    #[test]
+    fn test_blank_base_url_stays_offline() {
+        let mut vars = HashMap::new();
+        vars.insert("QUANT_API_BASE_URL", "   ".to_string());
+        let cfg = AppConfig::from_lookup(|k| vars.get(k).cloned());
+        assert!(!cfg.is_online_configured());
+    }
+
+    #[test]
+    fn test_online_config_and_url_overrides() {
+        let mut vars = HashMap::new();
+        vars.insert("QUANT_API_BASE_URL", "http://127.0.0.1:8080/".to_string());
+        vars.insert("QUANT_API_KEY", "demo-key".to_string());
+        vars.insert("QUANT_PATH_HISTORY", "v2/bars/{symbol}".to_string());
+
+        let cfg = AppConfig::from_lookup(|k| vars.get(k).cloned());
+        assert_eq!(cfg.profile, ApiProfile::Official);
+        assert!(cfg.is_online_configured());
+        assert_eq!(cfg.api_key.as_deref(), Some("demo-key"));
+        assert_eq!(
+            cfg.build_url(&cfg.path_history, Some("NVDA")).unwrap(),
+            "http://127.0.0.1:8080/v2/bars/NVDA"
+        );
+        assert_eq!(
+            cfg.build_url(&cfg.path_screener, None).unwrap(),
+            "http://127.0.0.1:8080/api/v1/screener/signals"
+        );
+    }
+
+    #[test]
+    fn test_official_profile_custom_url_and_switch_to_offline() {
+        let mut vars = HashMap::new();
+        vars.insert("QUANT_API_PROFILE", "official".to_string());
+        vars.insert(
+            "QUANT_API_BASE_URL",
+            "https://custom-gateway.example.com/".to_string(),
+        );
+        vars.insert(
+            "QUANT_API_SIGNUP_URL",
+            "https://quantinvests.com/signup/".to_string(),
+        );
+        vars.insert("QUANT_API_KEY", "qi_test_key".to_string());
+
+        let official_cfg = AppConfig::from_lookup(|k| vars.get(k).cloned());
+        assert_eq!(official_cfg.profile, ApiProfile::Official);
+        assert!(official_cfg.is_online_configured());
+        assert!(official_cfg.has_auth_credentials());
+        assert_eq!(
+            official_cfg.api_base_url.as_deref(),
+            Some("https://custom-gateway.example.com")
+        );
+        assert_eq!(official_cfg.signup_url, "https://quantinvests.com/signup");
+        assert_eq!(official_cfg.path_screener, "/api/v1/screener/signals");
+        assert_eq!(
+            official_cfg.path_history,
+            "/api/v1/data/historical/{symbol}?days_back=90"
+        );
+
+        let offline_cfg = official_cfg.switched_to(ApiProfile::OfflineMock);
+        assert_eq!(offline_cfg.profile, ApiProfile::OfflineMock);
+        assert!(!offline_cfg.is_online_configured());
+        assert_eq!(
+            offline_cfg.official_base_url,
+            "https://custom-gateway.example.com"
+        );
+        assert_eq!(offline_cfg.api_key.as_deref(), Some("qi_test_key"));
+
+        let back_online = offline_cfg.switched_to(ApiProfile::Official);
+        assert_eq!(back_online.profile, ApiProfile::Official);
+        assert_eq!(
+            back_online.api_base_url.as_deref(),
+            Some("https://custom-gateway.example.com")
+        );
+    }
+
+    #[test]
+    fn test_quantinvests_api_key_env_fallback() {
+        let mut vars = HashMap::new();
+        vars.insert("QUANT_API_PROFILE", "official".to_string());
+        vars.insert("QUANTINVESTS_API_KEY", "qi_fallback_key".to_string());
+
+        let cfg = AppConfig::from_lookup(|k| vars.get(k).cloned());
+        assert_eq!(cfg.api_key.as_deref(), Some("qi_fallback_key"));
+        assert!(cfg.has_auth_credentials());
+
+        vars.insert("QUANT_API_KEY", "qi_primary_key".to_string());
+        let cfg_primary = AppConfig::from_lookup(|k| vars.get(k).cloned());
+        assert_eq!(cfg_primary.api_key.as_deref(), Some("qi_primary_key"));
+    }
+
+    #[test]
+    fn test_byo_history_config_and_env_fallbacks() {
+        let mut tiingo_vars = HashMap::new();
+        tiingo_vars.insert("TIINGO_API_KEY", "tiingo_demo_token".to_string());
+        let t_cfg = AppConfig::from_lookup(|k| tiingo_vars.get(k).cloned());
+        assert_eq!(t_cfg.profile, ApiProfile::OfflineMock);
+        assert_eq!(t_cfg.byo_history_provider, ByoHistoryProvider::Tiingo);
+        assert_eq!(t_cfg.byo_history_key.as_deref(), Some("tiingo_demo_token"));
+        assert!(t_cfg.has_byo_history());
+
+        let mut massive_vars = HashMap::new();
+        massive_vars.insert("QUANT_BYO_HISTORY_PROVIDER", "polygon".to_string());
+        massive_vars.insert("POLYGON_API_KEY", "poly_demo_key".to_string());
+        let m_cfg = AppConfig::from_lookup(|k| massive_vars.get(k).cloned());
+        assert_eq!(m_cfg.byo_history_provider, ByoHistoryProvider::Massive);
+        assert_eq!(m_cfg.byo_history_key.as_deref(), Some("poly_demo_key"));
+        assert!(m_cfg.has_byo_history());
+
+        let mut disabled_vars = HashMap::new();
+        disabled_vars.insert("QUANT_BYO_HISTORY_PROVIDER", "none".to_string());
+        disabled_vars.insert("TIINGO_API_KEY", "ignored".to_string());
+        let d_cfg = AppConfig::from_lookup(|k| disabled_vars.get(k).cloned());
+        assert_eq!(d_cfg.byo_history_provider, ByoHistoryProvider::None);
+        assert!(!d_cfg.has_byo_history());
+    }
+
+    #[test]
+    fn test_env_serialization_roundtrip_and_redaction() {
+        let mut cfg = AppConfig::default();
+        cfg.profile = ApiProfile::Official;
+        cfg.official_base_url = "https://custom.quant.local".to_string();
+        cfg.api_base_url = Some(cfg.official_base_url.clone());
+        cfg.api_key = Some("qi_secret_1234567890".to_string());
+        cfg.api_token = Some("eyJ_secret_token_9999".to_string());
+        cfg.api_username = Some("quant_user".to_string());
+        cfg.api_password = Some("s3cr3t#pass".to_string());
+        cfg.byo_history_provider = ByoHistoryProvider::Tiingo;
+        cfg.byo_history_key = Some("tiingo_live_key_abcd".to_string());
+        cfg.path_history = "/v2/history/{symbol}?days=180".to_string();
+        cfg.path_paper_order = "/api/v1/paper/order".to_string();
+
+        let preview = cfg.to_env_string(true);
+        assert!(!preview.contains("qi_secret_1234567890"));
+        assert!(!preview.contains("eyJ_secret_token_9999"));
+        assert!(!preview.contains("s3cr3t#pass"));
+        assert!(!preview.contains("tiingo_live_key_abcd"));
+        assert!(preview.contains("QUANT_API_KEY=qi_s...7890"));
+        assert!(
+            preview.contains(
+                "QUANT_API_PRICING_URL=\"https://app.quantinvests.com/pricing#data-api\""
+            )
+        );
+
+        let tmp_path = std::env::temp_dir().join(format!(
+            "quant_visualizer_cfg_test_{}.env",
+            std::process::id()
+        ));
+        cfg.save_to_env_file(&tmp_path).expect("save env");
+        let reloaded = AppConfig::reload_from_env_file(&tmp_path).expect("reload env");
+        let _ = fs::remove_file(&tmp_path);
+
+        assert_eq!(reloaded, cfg);
+    }
+}

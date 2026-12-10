@@ -1,0 +1,20 @@
+name: Feature Request
+description: Propose a new indicator, chart mode, Market Lesson, or Quant Lab feature
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: Describe the feature and how it fits an offline-first educational/quant simulator.
+    validations:
+      required: true
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope Alignment
+      options:
+        - label: Works offline (or gracefully falls back in Offline Mock mode)
+          required: false
+        - label: Educational / research / paper-simulation only (no live brokerage custody)
+          required: false

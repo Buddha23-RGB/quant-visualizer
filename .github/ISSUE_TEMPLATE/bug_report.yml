@@ -1,0 +1,36 @@
+name: Bug Report
+description: Report a bug in quant-visualizer
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Connection Mode
+      options:
+        - Offline Mock
+        - Local CSV / TSV Import
+        - Official QuantInvests Data API
+        - BYO Tiingo / Massive History
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: OS & App Version
+      placeholder: "e.g., Windows 11 x86_64, v0.1.1"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      description: Do NOT paste your .env or real qi_... API key.
+    validations:
+      required: true
