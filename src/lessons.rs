@@ -1724,13 +1724,13 @@ impl LessonsState {
                 plot_ui.line(
                     Line::new(trading_curve)
                         .name("Hands-on Manual Trading %")
-                        .width(2.0)
+                        .width(2.0_f32)
                         .color(egui::Color32::from_rgb(80, 210, 255)),
                 );
                 plot_ui.line(
                     Line::new(mgmt_curve)
                         .name("Management, Clients & Risk Oversight %")
-                        .width(2.0)
+                        .width(2.0_f32)
                         .color(egui::Color32::from_rgb(255, 180, 70)),
                 );
                 plot_ui.vline(
@@ -1801,7 +1801,7 @@ impl LessonsState {
                         } else {
                             "Desk P&L (Hidden / Unchecked Loss)"
                         })
-                        .width(2.2)
+                        .width(2.2_f32)
                         .color(if self.enforce_risk_limit {
                             egui::Color32::from_rgb(80, 220, 120)
                         } else {
@@ -1994,19 +1994,19 @@ impl LessonsState {
                 plot_ui.line(
                     Line::new(make_curve(ret_rp_scaled, 0.8))
                         .name(format!("Risk Parity ({ret_rp_scaled:+.1}%)"))
-                        .width(2.2)
+                        .width(2.2_f32)
                         .color(egui::Color32::from_rgb(80, 220, 120)),
                 );
                 plot_ui.line(
                     Line::new(make_curve(ret_6040, 1.3))
                         .name(format!("Classic 60/40 ({ret_6040:+.1}%)"))
-                        .width(2.0)
+                        .width(2.0_f32)
                         .color(egui::Color32::from_rgb(80, 210, 255)),
                 );
                 plot_ui.line(
                     Line::new(make_curve(ret_equities, 2.0))
                         .name(format!("100% Equities ({ret_equities:+.1}%)"))
-                        .width(1.6)
+                        .width(1.6_f32)
                         .color(egui::Color32::from_rgb(240, 95, 95)),
                 );
             });
@@ -2235,13 +2235,13 @@ impl LessonsState {
                 plot_ui.line(
                     Line::new(today_curve)
                         .name(format!("P&L Today ({} DTE)", self.opt_dte_days))
-                        .width(2.0)
+                        .width(2.0_f32)
                         .color(egui::Color32::from_rgb(80, 220, 120)),
                 );
                 plot_ui.line(
                     Line::new(expiry_curve)
                         .name("P&L at Expiration (Intrinsic - Cost)")
-                        .width(1.8)
+                        .width(1.8_f32)
                         .color(egui::Color32::from_rgb(240, 140, 80)),
                 );
             });
@@ -2321,13 +2321,13 @@ impl LessonsState {
                     plot_ui.line(
                         Line::new(delta_pts)
                             .name("Delta (Δ)")
-                            .width(2.2)
+                            .width(2.2_f32)
                             .color(egui::Color32::from_rgb(80, 210, 255)),
                     );
                     plot_ui.line(
                         Line::new(gamma_scaled_pts)
                             .name("Gamma (Γ × 10 for visibility)")
-                            .width(2.0)
+                            .width(2.0_f32)
                             .color(egui::Color32::from_rgb(200, 140, 255)),
                     );
                 }
@@ -2376,13 +2376,13 @@ impl LessonsState {
                     plot_ui.line(
                         Line::new(time_val_pts)
                             .name("Extrinsic / Time Value ($/sh vs DTE)")
-                            .width(2.2)
+                            .width(2.2_f32)
                             .color(egui::Color32::from_rgb(80, 220, 120)),
                     );
                     plot_ui.line(
                         Line::new(theta_pts)
                             .name("Theta/day (×10)")
-                            .width(2.0)
+                            .width(2.0_f32)
                             .color(egui::Color32::from_rgb(240, 95, 95)),
                     );
                 }
@@ -2416,7 +2416,7 @@ impl LessonsState {
                     plot_ui.line(
                         Line::new(vega_pts)
                             .name("Vega ($/sh per +1% IV across Spot S)")
-                            .width(2.2)
+                            .width(2.2_f32)
                             .color(egui::Color32::from_rgb(255, 190, 70)),
                     );
                 }
@@ -2463,13 +2463,13 @@ impl LessonsState {
                     plot_ui.line(
                         Line::new(stock_pts)
                             .name(format!("Stock Return % (Beta = {:.2})", self.opt_beta))
-                            .width(1.8)
+                            .width(1.8_f32)
                             .color(egui::Color32::from_rgb(80, 210, 255)),
                     );
                     plot_ui.line(
                         Line::new(opt_pnl_pts)
                             .name("Option Return % (Beta × Delta + Gamma Convexity)")
-                            .width(2.2)
+                            .width(2.2_f32)
                             .color(egui::Color32::from_rgb(80, 220, 120)),
                     );
                 }
@@ -2655,19 +2655,19 @@ impl LessonsState {
                 plot_ui.line(
                     Line::new(mgmt_curve)
                         .name("Management Fee ($M)")
-                        .width(2.0)
+                        .width(2.0_f32)
                         .color(egui::Color32::from_rgb(80, 210, 255)),
                 );
                 plot_ui.line(
                     Line::new(opex_curve)
                         .name("Operating Cost ($M)")
-                        .width(2.0)
+                        .width(2.0_f32)
                         .color(egui::Color32::from_rgb(240, 95, 95)),
                 );
                 plot_ui.line(
                     Line::new(perf_curve)
                         .name("Net Fee Pool After OpEx ($M)")
-                        .width(2.2)
+                        .width(2.2_f32)
                         .color(egui::Color32::from_rgb(80, 220, 120)),
                 );
             });
@@ -2708,7 +2708,7 @@ impl LessonsState {
                 plot_ui.line(
                     Line::new(aum_pts)
                         .name("AUM Trajectory ($M)")
-                        .width(2.3)
+                        .width(2.3_f32)
                         .color(egui::Color32::from_rgb(80, 220, 120)),
                 );
             });
@@ -3064,13 +3064,13 @@ impl LessonsState {
                 plot_ui.line(
                     Line::new(pe_pts)
                         .name("P/E Multiple (capped at 80x)")
-                        .width(2.0)
+                        .width(2.0_f32)
                         .color(egui::Color32::from_rgb(80, 210, 255)),
                 );
                 plot_ui.line(
                     Line::new(ev_pts)
                         .name("EV / EBITDA Multiple (includes Debt - Cash)")
-                        .width(2.0)
+                        .width(2.0_f32)
                         .color(egui::Color32::from_rgb(200, 140, 255)),
                 );
             });
@@ -3102,13 +3102,13 @@ impl LessonsState {
                 plot_ui.line(
                     Line::new(PlotPoints::from(ebitda_proj))
                         .name("Projected EBITDA ($M)")
-                        .width(2.2)
+                        .width(2.2_f32)
                         .color(egui::Color32::from_rgb(80, 220, 120)),
                 );
                 plot_ui.line(
                     Line::new(PlotPoints::from(debt_proj))
                         .name("Projected Net Debt ($M)")
-                        .width(2.2)
+                        .width(2.2_f32)
                         .color(egui::Color32::from_rgb(240, 95, 95)),
                 );
             });
@@ -3279,7 +3279,7 @@ impl LessonsState {
                         plot_ui.line(
                             Line::new(frontier)
                                 .name("Efficient Execution Frontier (1-20 day schedules)")
-                                .width(2.2)
+                                .width(2.2_f32)
                                 .color(egui::Color32::from_rgb(80, 220, 120)),
                         );
                     });
@@ -3331,7 +3331,7 @@ impl LessonsState {
                         plot_ui.line(
                             Line::new(pts)
                                 .name("Cumulative Working-Capital Days (0 -> +DIO -> +DSO -> -DPO)")
-                                .width(2.4)
+                                .width(2.4_f32)
                                 .color(egui::Color32::from_rgb(80, 210, 255)),
                         );
                     });
@@ -3386,7 +3386,7 @@ impl LessonsState {
                         plot_ui.line(
                             Line::new(curve)
                                 .name("Reported ROE % (shrinking denominator)")
-                                .width(2.2)
+                                .width(2.2_f32)
                                 .color(egui::Color32::from_rgb(240, 140, 80)),
                         );
                     });

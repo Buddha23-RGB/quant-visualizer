@@ -692,13 +692,13 @@ pub fn draw_quant_lab_tab(
                                 plot_ui.line(
                                     Line::new(wave_pts)
                                         .name("Macro Wave")
-                                        .width(2.2)
+                                        .width(2.2_f32)
                                         .color(egui::Color32::from_rgb(80, 210, 255)),
                                 );
                                 plot_ui.line(
                                     Line::new(vel_pts)
                                         .name("Velocity")
-                                        .width(1.5)
+                                        .width(1.5_f32)
                                         .color(egui::Color32::from_rgb(255, 190, 75)),
                                 );
                             });
@@ -792,7 +792,7 @@ pub fn draw_quant_lab_tab(
                                     plot_ui.line(
                                         Line::new(p50)
                                             .name("Median P50 (%)")
-                                            .width(2.0)
+                                            .width(2.0_f32)
                                             .color(egui::Color32::from_rgb(80, 210, 255)),
                                     );
                                     plot_ui.line(
@@ -853,7 +853,7 @@ pub fn draw_quant_lab_tab(
                                     plot_ui.line(
                                         Line::new(curve)
                                             .name("Classical Frontier")
-                                            .width(2.2)
+                                            .width(2.2_f32)
                                             .color(egui::Color32::from_rgb(90, 195, 255)),
                                     );
                                     plot_ui.points(
@@ -863,7 +863,7 @@ pub fn draw_quant_lab_tab(
                                         ]])
                                         .name("Current Portfolio")
                                         .shape(MarkerShape::Diamond)
-                                        .radius(6.5)
+                                        .radius(6.5_f32)
                                         .color(egui::Color32::from_rgb(255, 200, 70)),
                                     );
                                     plot_ui.points(
@@ -873,7 +873,7 @@ pub fn draw_quant_lab_tab(
                                         ]])
                                         .name("Max Sharpe")
                                         .shape(MarkerShape::Up)
-                                        .radius(7.0)
+                                        .radius(7.0_f32)
                                         .color(egui::Color32::from_rgb(80, 220, 120)),
                                     );
                                     plot_ui.points(
@@ -883,7 +883,7 @@ pub fn draw_quant_lab_tab(
                                         ]])
                                         .name("Min Vol")
                                         .shape(MarkerShape::Circle)
-                                        .radius(6.0)
+                                        .radius(6.0_f32)
                                         .color(egui::Color32::from_rgb(210, 130, 255)),
                                     );
                                 });
@@ -1111,13 +1111,13 @@ pub fn draw_quant_lab_tab(
                                 plot_ui.line(
                                     Line::new(PlotPoints::from(bid_pts))
                                         .name("Cumulative Bids")
-                                        .width(2.2)
+                                        .width(2.2_f32)
                                         .color(egui::Color32::from_rgb(70, 210, 120)),
                                 );
                                 plot_ui.line(
                                     Line::new(PlotPoints::from(ask_pts))
                                         .name("Cumulative Asks")
-                                        .width(2.2)
+                                        .width(2.2_f32)
                                         .color(egui::Color32::from_rgb(240, 95, 95)),
                                 );
                             });
@@ -1206,7 +1206,7 @@ pub fn draw_quant_lab_tab(
                                                 "{} (ATM {:.1}%)",
                                                 slice.tenor, slice.atm_vol_pct
                                             ))
-                                            .width(2.0)
+                                            .width(2.0_f32)
                                             .color(palette[idx % palette.len()]),
                                     );
                                 }

@@ -2564,7 +2564,7 @@ impl QuantApp {
                             .name(bar.date.clone())
                             .box_width(0.58)
                             .whisker_width(0.0)
-                            .stroke(egui::Stroke::new(1.2, color))
+                            .stroke(egui::Stroke::new(1.2_f32, color))
                             .fill(color.gamma_multiply(0.8))
                         })
                         .collect()
@@ -2665,7 +2665,7 @@ impl QuantApp {
                             plot_ui.polygon(
                                 Polygon::new(quad)
                                     .name(regime.label())
-                                    .stroke(egui::Stroke::new(0.0, base))
+                                    .stroke(egui::Stroke::new(0.0_f32, base))
                                     .fill_color(fill)
                                     .allow_hover(false),
                             );
@@ -2699,7 +2699,7 @@ impl QuantApp {
                         plot_ui.line(
                             Line::new(price_pts)
                                 .name(line_name)
-                                .width(2.0)
+                                .width(2.0_f32)
                                 .color(egui::Color32::from_rgb(80, 210, 255)),
                         );
                     }
@@ -2707,7 +2707,7 @@ impl QuantApp {
                         plot_ui.line(
                             Line::new(pts)
                                 .name("SMA (20)")
-                                .width(1.6)
+                                .width(1.6_f32)
                                 .color(egui::Color32::from_rgb(255, 165, 60)),
                         );
                     }
@@ -2793,7 +2793,7 @@ impl QuantApp {
                         plot_ui.hline(
                             HLine::new(analytics::CI_BULLISH_THRESHOLD)
                                 .name("Bullish (+20)")
-                                .width(1.4)
+                                .width(1.4_f32)
                                 .color(egui::Color32::from_rgb(70, 210, 120)),
                         );
                         plot_ui.hline(
@@ -2804,13 +2804,13 @@ impl QuantApp {
                         plot_ui.hline(
                             HLine::new(analytics::CI_BEARISH_THRESHOLD)
                                 .name("Bearish (-20)")
-                                .width(1.4)
+                                .width(1.4_f32)
                                 .color(egui::Color32::from_rgb(240, 95, 95)),
                         );
                         plot_ui.line(
                             Line::new(ci_pts)
                                 .name("CI")
-                                .width(1.8)
+                                .width(1.8_f32)
                                 .color(egui::Color32::from_rgb(90, 195, 255)),
                         );
                         if let Some(last_v) = latest_ci {
@@ -2928,13 +2928,13 @@ impl QuantApp {
                         plot_ui.line(
                             Line::new(mult_pts)
                                 .name("Multiplier (-8..+8)")
-                                .width(2.0)
+                                .width(2.0_f32)
                                 .color(egui::Color32::from_rgb(185, 145, 255)),
                         );
                         plot_ui.line(
                             Line::new(sig_mult_pts)
                                 .name("Mult Sig (±1)")
-                                .width(1.3)
+                                .width(1.3_f32)
                                 .color(egui::Color32::from_rgb(245, 200, 65)),
                         );
                         if !up_markers.is_empty() {
@@ -2943,7 +2943,7 @@ impl QuantApp {
                                     .name("Mult Sig +1 (^)")
                                     .shape(MarkerShape::Up)
                                     .filled(true)
-                                    .radius(5.5)
+                                    .radius(5.5_f32)
                                     .color(egui::Color32::from_rgb(70, 210, 120)),
                             );
                         }
@@ -2953,7 +2953,7 @@ impl QuantApp {
                                     .name("Mult Sig -1 (v)")
                                     .shape(MarkerShape::Down)
                                     .filled(true)
-                                    .radius(5.5)
+                                    .radius(5.5_f32)
                                     .color(egui::Color32::from_rgb(240, 90, 90)),
                             );
                         }
@@ -2991,7 +2991,7 @@ impl QuantApp {
                     plot_ui.line(
                         Line::new(eq_pts)
                             .name("Equity")
-                            .width(2.0)
+                            .width(2.0_f32)
                             .color(egui::Color32::from_rgb(255, 200, 70)),
                     );
                     if self.show_companion_equity && !self.companion.equity_history.is_empty() {
@@ -3007,7 +3007,7 @@ impl QuantApp {
                         plot_ui.line(
                             Line::new(comp_pts)
                                 .name("Companion Equity")
-                                .width(1.8)
+                                .width(1.8_f32)
                                 .color(egui::Color32::from_rgb(100, 215, 255)),
                         );
                     }
