@@ -6,7 +6,7 @@ license = "MIT"
 description = "Open-source Rust desktop market visualizer, double-entry paper trading simulator, and quantitative analytics workbench"
 
 [dependencies]
-eframe = "0.31"
+eframe = "0.38"
 egui_plot = "0.39"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
