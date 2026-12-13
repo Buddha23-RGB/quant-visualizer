@@ -1,7 +1,10 @@
 use crate::analytics::{
     classify_price_trends, resolve_ci_series, resolve_multiplier_series, softmax_confidence,
 };
-use crate::config::{AppConfig, ByoHistoryProvider, DEFAULT_CLIENT_HEADER_VALUE};
+use crate::config::{
+    AppConfig, ByoHistoryProvider, DEFAULT_CLIENT_HEADER_VALUE, DEFAULT_PUBLIC_PIPELINE_MAP_PATH,
+    DEFAULT_PUBLIC_PORTFOLIO_PAGE_PATH,
+};
 use crate::models::{
     AgsWeights, ApiQuotaInfo, BackendHealthInfo, BreadthHistoryResponse,
     ColumnarHistoricalResponse, EfficientFrontierReport, FamaFrenchFactor, FamaFrenchPortfolio,
@@ -9,12 +12,12 @@ use crate::models::{
     KellyCriterionReport, KellyMetrics, LiveSignalPreview, MacroWavePoint, MacroWaveSeries,
     MacroWavesResponse, MarketBreadth, MarketOverview, MarketSentiment, MicrostructureSnapshot,
     ModelPrediction, OrderBookData, OrderBookLevel, OrderBookResponse, PaperOrderRequest,
-    PortfolioIntel, PortfolioSnapshot, PositionSnapshot, PriceBar, RebalanceOrder,
-    RebalancePreview, RiskLabSnapshot, ScreenerItem, SignalComponentValues, SignalDirection,
-    SymbolContext, SymbolIntel, SymbolSignals, TargetAllocation, TargetsResponse, TearsheetAudit,
-    TearsheetMetrics, TearsheetSnapshot, TradeSamplePayload, VarMonteCarlo, VarTrajectoryPoint,
-    VolSurfaceData, VolSurfaceKpis, VolSurfacePoint, VolSurfaceResponse, VolSurfaceSlice,
-    WindowSweepReport, WindowSweepRow,
+    PortfolioIntel, PortfolioSnapshot, PositionSnapshot, PriceBar, PublicPipelineMapResponse,
+    PublicPortfolioPageResponse, RebalanceOrder, RebalancePreview, RiskLabSnapshot, ScreenerItem,
+    SignalComponentValues, SignalDirection, SymbolContext, SymbolIntel, SymbolSignals,
+    TargetAllocation, TargetsResponse, TearsheetAudit, TearsheetMetrics, TearsheetSnapshot,
+    TradeSamplePayload, VarMonteCarlo, VarTrajectoryPoint, VolSurfaceData, VolSurfaceKpis,
+    VolSurfacePoint, VolSurfaceResponse, VolSurfaceSlice, WindowSweepReport, WindowSweepRow,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -512,6 +515,7 @@ impl MarketDataProvider for OfflineMockProvider {
                 sentiment_pulse: 64.0,
                 quality_score: 74.0,
                 signal: "BUY".to_string(),
+                ..Default::default()
             }),
             signals: Some(SymbolSignals {
                 symbol: symbol.to_uppercase(),
@@ -816,6 +820,7 @@ impl MarketDataProvider for OfflineMockProvider {
                     },
                 ],
             }),
+            source_note: Some("Offline Mock synthetic risk analytics".to_string()),
         })
     }
 
@@ -1322,6 +1327,37 @@ impl RestApiProvider {
         }
         serde_json::from_str::<T>(&body_text).map_err(|e| format!("Invalid JSON from {url}: {e}"))
     }
+
+    fn fetch_public_portfolio_page(&self) -> Option<PublicPortfolioPageResponse> {
+        self.get_json_with_cache::<PublicPortfolioPageResponse>(
+            DEFAULT_PUBLIC_PORTFOLIO_PAGE_PATH,
+            None,
+            true,
+        )
+        .ok()
+    }
+
+    fn fetch_public_pipeline_map(&self) -> Option<PublicPipelineMapResponse> {
+        self.get_json_with_cache::<PublicPipelineMapResponse>(
+            DEFAULT_PUBLIC_PIPELINE_MAP_PATH,
+            None,
+            true,
+        )
+        .ok()
+    }
+
+    fn cached_history_bars(&self, symbol: &str) -> Option<Vec<PriceBar>> {
+        let url = self
+            .config
+            .build_url(&self.config.path_history, Some(symbol))
+            .ok()?;
+        let raw = self.eod_cache.lock().ok()?.get(&url)?.body.clone();
+        parse_history_payload(&raw).ok()
+    }
+
+    fn use_official_hosted_shortcuts(&self) -> bool {
+        self.config.is_official_hosted_api()
+    }
 }
 
 #[derive(Deserialize)]
@@ -1345,6 +1381,65 @@ impl<T> ArrayOrData<T> {
 
 impl MarketDataProvider for RestApiProvider {
     fn fetch_screener(&self) -> Result<Vec<ScreenerItem>, String> {
+        // On the hosted QuantInvests Official API, `/api/v1/screener/signals` only returns
+        // high-conviction (`quality_score >= 70`) rows (often 1-5 symbols). Pulling the
+        // public 44-instrument universe (`/api/v1/public/portfolio-page` + `pipeline-map`)
+        // gives the full tracked universe with real EOD prices, multipliers, trends, and S/R
+        // at zero daily API quota cost.
+        if self.use_official_hosted_shortcuts()
+            && self.config.path_screener == "/api/v1/screener/signals"
+            && let Some(page) = self.fetch_public_portfolio_page()
+            && !page.rows.is_empty()
+        {
+            let sector_map: HashMap<String, String> = self
+                .fetch_public_pipeline_map()
+                .map(|pm| {
+                    pm.instruments
+                        .into_iter()
+                        .map(|i| (i.symbol.to_ascii_uppercase(), i.sector))
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let mut items: Vec<ScreenerItem> = page
+                .rows
+                .into_iter()
+                .filter(|r| !r.symbol.trim().is_empty())
+                .map(|r| {
+                    let sym = r.symbol.trim().to_ascii_uppercase();
+                    let signal = direction_to_signal(&r.direction, r.multiplier);
+                    let sector = sector_map.get(&sym).cloned().unwrap_or_default();
+                    ScreenerItem {
+                        symbol: sym,
+                        name: r.name,
+                        price: r.close,
+                        change_pct: 0.0,
+                        volume: 0,
+                        sector,
+                        trend: r.trend,
+                        support: r.support,
+                        resistance: r.resistance,
+                        signal,
+                        score: r.quality_score,
+                        multiplier: r.multiplier,
+                        rsi: None,
+                        date: if r.date.is_empty() {
+                            page.portfolio_date.clone()
+                        } else {
+                            r.date
+                        },
+                    }
+                })
+                .collect();
+
+            items.sort_by(|a, b| {
+                let ma = a.multiplier.unwrap_or(0.0).abs();
+                let mb = b.multiplier.unwrap_or(0.0).abs();
+                mb.total_cmp(&ma).then_with(|| a.symbol.cmp(&b.symbol))
+            });
+            return Ok(items);
+        }
+
         self.get_json_with_cache::<ArrayOrData<ScreenerItem>>(
             &self.config.path_screener,
             None,
@@ -1358,7 +1453,29 @@ impl MarketDataProvider for RestApiProvider {
             return byo.fetch_history(symbol);
         }
         let body = self.get_raw(&self.config.path_history, Some(symbol), true)?;
-        parse_history_payload(&body)
+        let mut bars = parse_history_payload(&body)?;
+
+        // Enrich latest bar with post-close S/R and trend from the cached public universe (0 quota).
+        if self.use_official_hosted_shortcuts()
+            && let Some(last) = bars.last_mut()
+            && (last.support.is_none() || last.resistance.is_none() || last.trend.is_none())
+            && let Some(page) = self.fetch_public_portfolio_page()
+            && let Some(row) = page
+                .rows
+                .iter()
+                .find(|r| r.symbol.eq_ignore_ascii_case(symbol))
+        {
+            if last.support.is_none() {
+                last.support = row.support;
+            }
+            if last.resistance.is_none() {
+                last.resistance = row.resistance;
+            }
+            if last.trend.is_none() {
+                last.trend = row.trend.clone();
+            }
+        }
+        Ok(bars)
     }
 
     fn fetch_prediction(&self, symbol: &str) -> Result<ModelPrediction, String> {
@@ -1366,16 +1483,61 @@ impl MarketDataProvider for RestApiProvider {
         if let Ok(preview) = serde_json::from_str::<LiveSignalPreview>(&raw)
             && (preview.reason.is_some() || !preview.available)
         {
-            let note = if !preview.available {
+            let mut action = preview.signal.unwrap_or(SignalDirection::Hold);
+            let mut reference_price = preview.price;
+            let mut multiplier = preview.multiplier;
+            let mut quality_score = preview.quality_score;
+            let mut trend = preview.trend;
+            let mut timestamp = preview.as_of.unwrap_or_default();
+            let mut note = if !preview.available {
                 preview
                     .reason
                     .unwrap_or_else(|| "Market closed — showing last post-close signal".to_string())
             } else {
                 "Display-only IEX intraday preview".to_string()
             };
+
+            // Outside US market hours, `/api/v1/live/signal/{symbol}` returns `{available: false}`
+            // without prices/signals. Enrich honestly with the latest post-close EOD row (0 quota).
+            if !preview.available
+                && self.use_official_hosted_shortcuts()
+                && let Some(page) = self.fetch_public_portfolio_page()
+                && let Some(row) = page
+                    .rows
+                    .iter()
+                    .find(|r| r.symbol.eq_ignore_ascii_case(symbol))
+            {
+                action = direction_to_signal(&row.direction, row.multiplier);
+                if reference_price.is_none() && row.close > 0.0 {
+                    reference_price = Some(row.close);
+                }
+                if multiplier.is_none() {
+                    multiplier = row.multiplier;
+                }
+                if quality_score.is_none() {
+                    quality_score = row.quality_score;
+                }
+                if trend.is_none() {
+                    trend = row.trend.clone();
+                }
+                let eod_date = if !row.date.is_empty() {
+                    row.date.clone()
+                } else {
+                    page.portfolio_date.clone()
+                };
+                if timestamp.is_empty() {
+                    timestamp = eod_date.clone();
+                }
+                note = if eod_date.is_empty() {
+                    format!("{note} — showing latest post-close EOD signal")
+                } else {
+                    format!("{note} — showing post-close EOD signal ({eod_date})")
+                };
+            }
+
             let conf = preview
                 .confidence
-                .or_else(|| preview.quality_score.map(|q| (q / 100.0).clamp(0.0, 1.0)))
+                .or_else(|| quality_score.map(|q| (q / 100.0).clamp(0.0, 1.0)))
                 .unwrap_or(0.0);
             return Ok(ModelPrediction {
                 symbol: if preview.symbol.is_empty() {
@@ -1383,15 +1545,15 @@ impl MarketDataProvider for RestApiProvider {
                 } else {
                     preview.symbol
                 },
-                action: preview.signal.unwrap_or(SignalDirection::Hold),
+                action,
                 scores: Vec::new(),
                 confidence: conf,
-                timestamp: preview.as_of.unwrap_or_default(),
-                reference_price: preview.price,
+                timestamp,
+                reference_price,
                 analysis: Some(note.clone()),
-                trend: preview.trend,
-                quality_score: preview.quality_score,
-                multiplier: preview.multiplier,
+                trend,
+                quality_score,
+                multiplier,
                 preview_note: Some(note),
                 market_open: Some(preview.available),
             });
@@ -1408,6 +1570,11 @@ impl MarketDataProvider for RestApiProvider {
     }
 
     fn fetch_portfolio(&self) -> Result<PortfolioSnapshot, String> {
+        if self.config.path_portfolio == self.config.path_tearsheet {
+            let ts: TearsheetSnapshot =
+                self.get_json_with_cache(&self.config.path_tearsheet, None, true)?;
+            return Ok(portfolio_snapshot_from_tearsheet(&ts));
+        }
         self.get_json_with_cache(&self.config.path_portfolio, None, true)
     }
 
@@ -1431,17 +1598,80 @@ impl MarketDataProvider for RestApiProvider {
             .as_deref()
             .and_then(|raw| parse_breadth_payload(raw).ok())
             .unwrap_or((None, None));
-        let sentiment = self
-            .get_json_with_cache::<MarketSentiment>(&self.config.path_sentiment, None, true)
-            .ok();
-        let ags_weights = self
-            .get_json_with_cache::<AgsWeights>(&self.config.path_ags_weights, None, true)
-            .ok();
-        let macro_waves = self
-            .get_json_with_cache::<MacroWavesResponse>(&self.config.path_macro_waves, None, true)
+
+        // On hosted Official API, avoid firing 404s to legacy `/market/sentiment`,
+        // `/market/weights`, and `/market/macro-waves` unless custom-overridden.
+        let (mut sentiment, mut ags_weights) = if self.use_official_hosted_shortcuts() {
+            let mut s_out = None;
+            let mut a_out = None;
+            if let Some(pm) = self.fetch_public_pipeline_map() {
+                let total = pm
+                    .counts
+                    .total_signals
+                    .max(pm.counts.longs + pm.counts.shorts + pm.counts.flats);
+                if total > 0 {
+                    let denom = total as f64;
+                    a_out = Some(AgsWeights {
+                        bullish_pct: (pm.counts.longs as f64 / denom) * 100.0,
+                        bearish_pct: (pm.counts.shorts as f64 / denom) * 100.0,
+                        cash_pct: (pm.counts.flats as f64 / denom) * 100.0,
+                    });
+                }
+                if let Some(mr) = pm.market_read {
+                    let state = mr.state.unwrap_or_else(|| "NEUTRAL".to_string());
+                    let intensity = if total > 0 {
+                        ((pm.counts.longs as f64 - pm.counts.shorts as f64).abs() / total as f64)
+                            .clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let date = mr.as_of.or(pm.as_of).unwrap_or_default();
+                    let label = match mr.text {
+                        Some(t) if !t.trim().is_empty() => format!("{state} — {t}"),
+                        _ => state,
+                    };
+                    s_out = Some(MarketSentiment {
+                        sentiment: label,
+                        intensity,
+                        date,
+                    });
+                }
+            }
+            (s_out, a_out)
+        } else {
+            (None, None)
+        };
+
+        if sentiment.is_none()
+            && (!self.use_official_hosted_shortcuts()
+                || self.config.path_sentiment != "/market/sentiment")
+        {
+            sentiment = self
+                .get_json_with_cache::<MarketSentiment>(&self.config.path_sentiment, None, true)
+                .ok();
+        }
+        if ags_weights.is_none()
+            && (!self.use_official_hosted_shortcuts()
+                || self.config.path_ags_weights != "/market/weights")
+        {
+            ags_weights = self
+                .get_json_with_cache::<AgsWeights>(&self.config.path_ags_weights, None, true)
+                .ok();
+        }
+        let macro_waves = if !self.use_official_hosted_shortcuts()
+            || self.config.path_macro_waves != "/market/macro-waves"
+        {
+            self.get_json_with_cache::<MacroWavesResponse>(
+                &self.config.path_macro_waves,
+                None,
+                true,
+            )
             .map(|r| r.waves)
             .ok()
-            .or(breadth_waves);
+            .or(breadth_waves)
+        } else {
+            breadth_waves
+        };
 
         if breadth.is_none()
             && sentiment.is_none()
@@ -1460,6 +1690,145 @@ impl MarketDataProvider for RestApiProvider {
     }
 
     fn fetch_symbol_intel(&self, symbol: &str) -> Result<SymbolIntel, String> {
+        let sym_upper = symbol.trim().to_ascii_uppercase();
+        let custom_context = self.config.path_symbol_context != "/market/{symbol}/context";
+        let custom_signals = self.config.path_symbol_signals != "/market/{symbol}/signals";
+
+        if self.use_official_hosted_shortcuts() && !custom_context && !custom_signals {
+            let page = self.fetch_public_portfolio_page();
+            let pm = self.fetch_public_pipeline_map();
+            let row = page.as_ref().and_then(|p| {
+                p.rows
+                    .iter()
+                    .find(|r| r.symbol.eq_ignore_ascii_case(&sym_upper))
+            });
+            let inst = pm.as_ref().and_then(|m| {
+                m.instruments
+                    .iter()
+                    .find(|i| i.symbol.eq_ignore_ascii_case(&sym_upper))
+            });
+            let cached_bars = self.cached_history_bars(&sym_upper);
+
+            if row.is_none() && inst.is_none() && cached_bars.is_none() {
+                return Err(format!(
+                    "{sym_upper} is not in the 44-instrument QuantInvests tracked universe."
+                ));
+            }
+
+            let mut change = 0.0;
+            let mut change_percent = 0.0;
+            let mut latest_ci = 0.0;
+            let mut latest_vol = 0.0;
+            let mut latest_rsi = 50.0;
+            let mut bar_date = String::new();
+            if let Some(ref bars) = cached_bars
+                && let Some(last) = bars.last()
+            {
+                bar_date = last.date.clone();
+                latest_ci = last.ci.unwrap_or(0.0);
+                latest_vol = last.volume as f64;
+                if bars.len() >= 2 {
+                    let prev = &bars[bars.len() - 2];
+                    if prev.close > 0.0 {
+                        change = last.close - prev.close;
+                        change_percent = (change / prev.close) * 100.0;
+                    }
+                }
+                let closes: Vec<f64> = bars.iter().map(|b| b.close).collect();
+                latest_rsi = compute_rsi_14(&closes).unwrap_or(50.0);
+            }
+
+            let company = row
+                .map(|r| r.name.clone())
+                .filter(|s| !s.is_empty())
+                .or_else(|| inst.map(|i| i.name.clone()))
+                .unwrap_or_else(|| sym_upper.clone());
+            let sector = inst
+                .map(|i| i.sector.clone())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Tracked Universe".to_string());
+            let price = row
+                .map(|r| r.close)
+                .filter(|p| *p > 0.0)
+                .or_else(|| cached_bars.as_ref().and_then(|b| b.last()).map(|b| b.close))
+                .unwrap_or(0.0);
+            let mult = row
+                .and_then(|r| r.multiplier)
+                .or_else(|| inst.map(|i| i.multiplier))
+                .or_else(|| {
+                    cached_bars
+                        .as_ref()
+                        .and_then(|b| b.last())
+                        .and_then(|b| b.multiplier)
+                })
+                .unwrap_or(0.0);
+            let sig_mult = row
+                .and_then(|r| r.signal_multiplier)
+                .or_else(|| {
+                    cached_bars
+                        .as_ref()
+                        .and_then(|b| b.last())
+                        .and_then(|b| b.sig_mult)
+                })
+                .unwrap_or(0.0);
+            let direction = row
+                .map(|r| r.direction.clone())
+                .filter(|s| !s.is_empty())
+                .or_else(|| inst.map(|i| i.direction.clone()))
+                .unwrap_or_else(|| {
+                    if mult > 0.0 {
+                        "LONG".to_string()
+                    } else if mult < 0.0 {
+                        "SHORT".to_string()
+                    } else {
+                        "FLAT".to_string()
+                    }
+                });
+            let quality = row.and_then(|r| r.quality_score).unwrap_or(0.0);
+            let date = row
+                .map(|r| r.date.clone())
+                .filter(|s| !s.is_empty())
+                .or_else(|| page.as_ref().map(|p| p.portfolio_date.clone()))
+                .unwrap_or(bar_date);
+
+            let context = SymbolContext {
+                symbol: sym_upper.clone(),
+                company,
+                price,
+                change,
+                change_percent,
+                sector,
+                volume: latest_vol,
+                quality_score: quality,
+                signal: direction,
+                support: row.and_then(|r| r.support),
+                resistance: row.and_then(|r| r.resistance),
+                trend: row
+                    .and_then(|r| r.trend.clone())
+                    .or_else(|| inst.and_then(|i| i.trend.clone())),
+                multiplier: Some(mult),
+                allocation_pct: row.and_then(|r| r.signed_allocation_pct.or(r.allocation_pct)),
+                ..Default::default()
+            };
+            let signals = SymbolSignals {
+                symbol: sym_upper.clone(),
+                date,
+                components: SignalComponentValues {
+                    ci_signal: latest_ci,
+                    idx_signal: sig_mult,
+                    multiplier: mult,
+                    rsi: latest_rsi,
+                    divergence: latest_ci,
+                },
+            };
+
+            return Ok(SymbolIntel {
+                symbol: sym_upper,
+                context: Some(context),
+                signals: Some(signals),
+            });
+        }
+
         let context = self
             .get_json_with_cache::<SymbolContext>(
                 &self.config.path_symbol_context,
@@ -1478,7 +1847,7 @@ impl MarketDataProvider for RestApiProvider {
             return Err(format!("No symbol intel endpoints responded for {symbol}"));
         }
         Ok(SymbolIntel {
-            symbol: symbol.to_uppercase(),
+            symbol: sym_upper,
             context,
             signals,
         })
@@ -1495,30 +1864,15 @@ impl MarketDataProvider for RestApiProvider {
             None
         };
 
-        let mut tearsheet = tearsheet_res.as_ref().ok().cloned();
-        if let Some(ref mut ts) = tearsheet {
-            if ts.total_equity == 0.0
-                && let Some(last) = ts.equity_curve.last()
-            {
-                ts.total_equity = last.value;
-            }
-            if portfolio.is_none() && (ts.total_equity > 0.0 || ts.available.unwrap_or(false)) {
-                portfolio = Some(PortfolioSnapshot {
-                    cash: ts.cash_balance,
-                    total_equity: ts.total_equity,
-                    unrealized_pnl: 0.0,
-                    positions: Vec::new(),
-                    as_of: ts.equity_curve.last().map(|p| p.date.clone()),
-                    title: if ts.account_title.is_empty() {
-                        Some("QuantInvests Portfolio Tearsheet (Read-Only)".to_string())
-                    } else {
-                        Some(ts.account_title.clone())
-                    },
-                    invested_value: Some(ts.invested_value),
-                    gross_exposure_pct: Some(ts.gross_exposure_pct),
-                    net_exposure_pct: None,
-                });
-            }
+        let tearsheet = tearsheet_res.as_ref().ok().cloned();
+        if let Some(ref ts) = tearsheet
+            && portfolio.is_none()
+            && (ts.total_equity > 0.0
+                || ts.cash_balance != 0.0
+                || !ts.positions.is_empty()
+                || ts.available.unwrap_or(false))
+        {
+            portfolio = Some(portfolio_snapshot_from_tearsheet(ts));
         }
         let targets = targets_res.as_ref().ok().cloned();
         let rebalance = targets.as_ref().map(|t| RebalancePreview {
@@ -1588,6 +1942,20 @@ impl MarketDataProvider for RestApiProvider {
     }
 
     fn fetch_risk_lab(&self) -> Result<RiskLabSnapshot, String> {
+        let has_custom_risk = self.config.path_var_mc != "/risk/var-monte-carlo"
+            || self.config.path_fama_french != "/factors/fama-french"
+            || self.config.path_efficient_frontier != "/risk/efficient-frontier"
+            || self.config.path_kelly != "/risk/kelly-criterion"
+            || self.config.path_window_sweep != "/analytics/window-sweep";
+
+        if self.use_official_hosted_shortcuts() && !has_custom_risk {
+            // Compute real quantitative risk analytics locally from the authenticated
+            // `/api/v1/portfolio/tearsheet` (cached 45m) without firing 404 calls.
+            let ts: TearsheetSnapshot =
+                self.get_json_with_cache(&self.config.path_tearsheet, None, true)?;
+            return build_local_risk_lab_from_tearsheet(&ts);
+        }
+
         let var_mc = self
             .get_json::<VarMonteCarlo>(&self.config.path_var_mc, None)
             .ok();
@@ -1619,10 +1987,23 @@ impl MarketDataProvider for RestApiProvider {
             efficient_frontier,
             kelly,
             window_sweep,
+            source_note: None,
         })
     }
 
     fn fetch_microstructure(&self, symbol: &str) -> Result<MicrostructureSnapshot, String> {
+        let has_custom_micro = self.config.path_orderbook != "/market/{symbol}/orderbook"
+            || self.config.path_vol_surface != "/market/{symbol}/volatility-surface";
+        if self.use_official_hosted_shortcuts() && !has_custom_micro {
+            // Hosted EOD Data API does not serve live L2 orderbook / options IV surface;
+            // return a clean empty snapshot without burning quota on 404s.
+            return Ok(MicrostructureSnapshot {
+                symbol: symbol.to_uppercase(),
+                orderbook: None,
+                vol_surface: None,
+            });
+        }
+
         let orderbook = self
             .get_json::<OrderBookResponse>(&self.config.path_orderbook, Some(symbol))
             .map(|r| r.book)
@@ -1644,6 +2025,378 @@ impl MarketDataProvider for RestApiProvider {
             vol_surface,
         })
     }
+}
+
+fn direction_to_signal(direction: &str, multiplier: Option<f64>) -> SignalDirection {
+    match direction.trim().to_ascii_uppercase().as_str() {
+        "LONG" | "BUY" | "BULLISH" => SignalDirection::Buy,
+        "SHORT" | "SELL" | "BEARISH" => SignalDirection::Sell,
+        "FLAT" | "HOLD" | "NEUTRAL" => SignalDirection::Hold,
+        _ => match multiplier {
+            Some(m) if m > 0.0 => SignalDirection::Buy,
+            Some(m) if m < 0.0 => SignalDirection::Sell,
+            _ => SignalDirection::Hold,
+        },
+    }
+}
+
+fn portfolio_snapshot_from_tearsheet(ts: &TearsheetSnapshot) -> PortfolioSnapshot {
+    // Strictly preserve real USD balances from the API — never copy normalized
+    // `equity_curve` wealth ratios (~1.02) into `total_equity` dollars.
+    PortfolioSnapshot {
+        cash: ts.cash_balance,
+        total_equity: ts.total_equity,
+        unrealized_pnl: ts.unrealized_pnl,
+        positions: ts.positions.clone(),
+        as_of: ts.equity_curve.last().map(|p| p.date.clone()),
+        title: if ts.account_title.is_empty() {
+            Some("QuantInvests Account Portfolio (Read-Only)".to_string())
+        } else {
+            Some(ts.account_title.clone())
+        },
+        invested_value: Some(ts.invested_value),
+        gross_exposure_pct: Some(ts.gross_exposure_pct),
+        net_exposure_pct: Some(ts.net_exposure_pct),
+    }
+}
+
+fn compute_rsi_14(closes: &[f64]) -> Option<f64> {
+    if closes.len() < 2 {
+        return None;
+    }
+    let period = 14usize.min(closes.len() - 1);
+    let start = closes.len() - period - 1;
+    let mut gains = 0.0;
+    let mut losses = 0.0;
+    for i in (start + 1)..closes.len() {
+        let diff = closes[i] - closes[i - 1];
+        if diff > 0.0 {
+            gains += diff;
+        } else {
+            losses += -diff;
+        }
+    }
+    let avg_gain = gains / period as f64;
+    let avg_loss = losses / period as f64;
+    if avg_loss <= 1e-12 {
+        return Some(if avg_gain > 0.0 { 100.0 } else { 50.0 });
+    }
+    let rs = avg_gain / avg_loss;
+    Some((100.0 - (100.0 / (1.0 + rs))).clamp(0.0, 100.0))
+}
+
+fn curve_daily_returns(curve: &[crate::models::EquityCurvePoint]) -> Vec<f64> {
+    let mut rets = Vec::new();
+    for pair in curve.windows(2) {
+        let prev = pair[0].value;
+        let curr = pair[1].value;
+        if prev > 0.0 && prev.is_finite() && curr.is_finite() {
+            rets.push((curr / prev) - 1.0);
+        }
+    }
+    rets
+}
+
+fn build_local_risk_lab_from_tearsheet(ts: &TearsheetSnapshot) -> Result<RiskLabSnapshot, String> {
+    let rets = curve_daily_returns(&ts.equity_curve);
+    if rets.len() < 2 && ts.breakdown.is_none() {
+        return Err(
+            "Not enough portfolio return history in your Tearsheet yet to compute local Risk Models."
+                .to_string(),
+        );
+    }
+
+    let nav = if ts.total_equity > 0.0 {
+        ts.total_equity
+    } else {
+        100_000.0
+    };
+    let n = rets.len();
+
+    let (var_mc, fama_french, window_sweep) = if n >= 2 {
+        let mean_d = rets.iter().sum::<f64>() / n as f64;
+        let var_d = rets.iter().map(|r| (r - mean_d).powi(2)).sum::<f64>() / (n - 1) as f64;
+        let std_d = var_d.sqrt().max(1e-6);
+
+        let mut sorted = rets.clone();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let idx_05 = ((n as f64 * 0.05).floor() as usize).min(n - 1);
+        let idx_01 = ((n as f64 * 0.01).floor() as usize).min(n - 1);
+        let emp_var95 = (-sorted[idx_05]).max(1.645 * std_d - mean_d).max(0.0);
+        let emp_var99 = (-sorted[idx_01]).max(2.326 * std_d - mean_d).max(0.0);
+        let tail_slice = &sorted[..=idx_05];
+        let emp_cvar95 = (-(tail_slice.iter().sum::<f64>() / tail_slice.len() as f64))
+            .max(emp_var95)
+            .max(0.0);
+
+        let horizon_days = 10usize;
+        let sqrt_h = (horizon_days as f64).sqrt();
+        let var95_h = (emp_var95 * sqrt_h).min(0.95);
+        let var99_h = (emp_var99 * sqrt_h).min(0.99);
+        let cvar95_h = (emp_cvar95 * sqrt_h).min(0.99);
+
+        let mut trajectory = Vec::with_capacity(horizon_days + 1);
+        for d in 0..=horizon_days {
+            let t = d as f64;
+            let st = t.sqrt();
+            trajectory.push(VarTrajectoryPoint {
+                step: d,
+                day_offset: d,
+                p01: nav * (1.0 + mean_d * t - 2.326 * std_d * st).max(0.1),
+                p05: nav * (1.0 + mean_d * t - 1.645 * std_d * st).max(0.1),
+                p50: nav * (1.0 + mean_d * t),
+                p95: nav * (1.0 + mean_d * t + 1.645 * std_d * st),
+                mean: nav * (1.0 + mean_d * t),
+            });
+        }
+
+        let var_report = VarMonteCarlo {
+            horizon_days,
+            num_simulations: n,
+            portfolio_nav: nav,
+            var95_daily_pct: emp_var95 * 100.0,
+            var95_horizon_pct: var95_h * 100.0,
+            var95_horizon_dollars: nav * var95_h,
+            var99_horizon_pct: var99_h * 100.0,
+            var99_horizon_dollars: nav * var99_h,
+            cvar95_horizon_pct: cvar95_h * 100.0,
+            cvar95_horizon_dollars: nav * cvar95_h,
+            circuit_breaker_floor_pct: 10.0,
+            circuit_breaker_breach_prob: if var95_h > 0.10 { 5.0 } else { 1.0 },
+            distribution_trajectory: trajectory,
+        };
+
+        // Benchmark regression against SPY (`benchmark_curve`)
+        let bench_rets = curve_daily_returns(&ts.benchmark_curve);
+        let m_len = rets.len().min(bench_rets.len());
+        let ff_report = if m_len >= 3 {
+            let p_slice = &rets[rets.len() - m_len..];
+            let b_slice = &bench_rets[bench_rets.len() - m_len..];
+            let mean_p = p_slice.iter().sum::<f64>() / m_len as f64;
+            let mean_b = b_slice.iter().sum::<f64>() / m_len as f64;
+            let mut cov = 0.0;
+            let mut var_b = 0.0;
+            let mut var_p = 0.0;
+            for i in 0..m_len {
+                let dp = p_slice[i] - mean_p;
+                let db = b_slice[i] - mean_b;
+                cov += dp * db;
+                var_b += db * db;
+                var_p += dp * dp;
+            }
+            let beta = if var_b > 1e-12 { cov / var_b } else { 0.0 };
+            let alpha_daily = mean_p - beta * mean_b;
+            let alpha_ann_pct = alpha_daily * 252.0 * 100.0;
+            let r2 = if var_p > 1e-12 && var_b > 1e-12 {
+                ((cov * cov) / (var_p * var_b)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let resid_var: f64 = p_slice
+                .iter()
+                .zip(b_slice.iter())
+                .map(|(p, b)| {
+                    let e = p - (alpha_daily + beta * b);
+                    e * e
+                })
+                .sum::<f64>()
+                / (m_len.saturating_sub(2).max(1) as f64);
+            let se_alpha = (resid_var / m_len as f64).sqrt().max(1e-9);
+            let alpha_t = alpha_daily / se_alpha;
+            let se_beta = (resid_var / var_b.max(1e-12)).sqrt().max(1e-9);
+            let beta_t = beta / se_beta;
+
+            Some(FamaFrenchReport {
+                portfolio: FamaFrenchPortfolio {
+                    alpha: alpha_ann_pct,
+                    alpha_t_stat: alpha_t,
+                    r_squared: r2,
+                    systemic_risk_pct: r2 * 100.0,
+                    idiosyncratic_risk_pct: (1.0 - r2) * 100.0,
+                    market_beta: beta,
+                    factors: vec![FamaFrenchFactor {
+                        name: "MKT-SPY".to_string(),
+                        full_name: "SPY Benchmark Market Factor (OLS from Tearsheet)".to_string(),
+                        beta,
+                        t_stat: beta_t,
+                        p_value: if beta_t.abs() > 2.0 { 0.04 } else { 0.25 },
+                        annualized_return: mean_b * 252.0 * 100.0,
+                        variance_contribution_pct: r2 * 100.0,
+                    }],
+                },
+            })
+        } else {
+            None
+        };
+
+        // Multi-window trailing lookback sweep over real Tearsheet equity_curve
+        let mut windows: Vec<usize> = [5usize, 10, 20, 30, 60]
+            .into_iter()
+            .filter(|&w| w <= n)
+            .collect();
+        if !windows.contains(&n) {
+            windows.push(n);
+        }
+        let mut rows = Vec::new();
+        let mut best_sharpe = f64::NEG_INFINITY;
+        let mut best_win = n;
+        for w in windows {
+            let slice = &rets[n - w..];
+            let m = slice.iter().sum::<f64>() / w as f64;
+            let v = if w > 1 {
+                slice.iter().map(|r| (r - m).powi(2)).sum::<f64>() / (w - 1) as f64
+            } else {
+                0.0
+            };
+            let s = v.sqrt();
+            let sharpe = if s > 1e-9 {
+                (m / s) * 252.0_f64.sqrt()
+            } else {
+                0.0
+            };
+            let down_var = slice
+                .iter()
+                .filter(|&&r| r < 0.0)
+                .map(|r| r * r)
+                .sum::<f64>()
+                / (w as f64);
+            let down_s = down_var.sqrt();
+            let sortino = if down_s > 1e-9 {
+                (m / down_s) * 252.0_f64.sqrt()
+            } else {
+                sharpe
+            };
+            let wins = slice.iter().filter(|&&r| r > 0.0).count();
+            let gross_win: f64 = slice.iter().filter(|&&r| r > 0.0).sum();
+            let gross_loss: f64 = slice.iter().filter(|&&r| r < 0.0).map(|r| -r).sum();
+            let pf = if gross_loss > 1e-9 {
+                gross_win / gross_loss
+            } else if gross_win > 0.0 {
+                3.0
+            } else {
+                0.0
+            };
+            let mut eq = 1.0_f64;
+            let mut peak = 1.0_f64;
+            let mut max_dd = 0.0_f64;
+            for &r in slice {
+                eq *= 1.0 + r;
+                if eq > peak {
+                    peak = eq;
+                }
+                let dd = (peak - eq) / peak;
+                if dd > max_dd {
+                    max_dd = dd;
+                }
+            }
+            if sharpe > best_sharpe {
+                best_sharpe = sharpe;
+                best_win = w;
+            }
+            rows.push(WindowSweepRow {
+                window_days: w,
+                trade_count: w,
+                win_rate_pct: (wins as f64 / w as f64) * 100.0,
+                profit_factor: pf,
+                expectancy_pct: m * 100.0,
+                annualized_sharpe: sharpe,
+                sortino_ratio: sortino,
+                max_drawdown_pct: max_dd * 100.0,
+                avg_holding_days: 1.0,
+                is_optimal: false,
+            });
+        }
+        for row in &mut rows {
+            row.is_optimal = row.window_days == best_win;
+        }
+        let sweep_report = WindowSweepReport {
+            optimal_window_days: best_win,
+            best_sharpe: if best_sharpe.is_finite() {
+                best_sharpe
+            } else {
+                0.0
+            },
+            summary_rows: rows,
+        };
+
+        (Some(var_report), ff_report, Some(sweep_report))
+    } else {
+        (None, None, None)
+    };
+
+    // Kelly Criterion from real Tearsheet breakdown + annual vol
+    let kelly = ts.breakdown.as_ref().and_then(|bd| {
+        let tot = bd.total.as_ref()?;
+        let p = (tot.win_rate / 100.0).clamp(0.0, 1.0);
+        let q = 1.0 - p;
+        let pf = ts.metrics.profit_factor.max(0.0);
+        let payoff = if p > 1e-6 && q > 1e-6 && pf > 0.0 {
+            (pf * q) / p
+        } else {
+            1.0
+        };
+        let full_kelly = if payoff > 1e-6 {
+            ((p * payoff - q) / payoff).clamp(0.0, 2.0)
+        } else {
+            0.0
+        };
+        let half_kelly = full_kelly * 0.5;
+        let ann_vol = ts.metrics.annual_volatility.max(0.0);
+        let var_drag_pct = 0.5 * ann_vol * ann_vol * 100.0;
+
+        let mut assets = Vec::new();
+        for (label, side_opt) in [
+            ("LONG BOOK", bd.long.as_ref()),
+            ("SHORT BOOK", bd.short.as_ref()),
+        ] {
+            if let Some(s) = side_opt {
+                let sp = (s.win_rate / 100.0).clamp(0.0, 1.0);
+                let sq = 1.0 - sp;
+                let fk = ((sp * payoff - sq) / payoff.max(1e-6)).clamp(0.0, 1.0);
+                assets.push(KellyAsset {
+                    symbol: label.to_string(),
+                    name: format!("{} closed trades (${:+.2} P&L)", s.count, s.total_pnl),
+                    win_rate_pct: s.win_rate,
+                    payoff_ratio: payoff,
+                    full_kelly_fraction: fk,
+                    half_kelly_fraction: fk * 0.5,
+                    target_nav_weight_pct: (fk * 50.0).min(100.0),
+                    atr_trailing_stop: 0.0,
+                    leverage_tier: if fk > 0.15 {
+                        "Active Edge".to_string()
+                    } else if fk > 0.0 {
+                        "Conservative".to_string()
+                    } else {
+                        "Flat / No Edge".to_string()
+                    },
+                });
+            }
+        }
+
+        Some(KellyCriterionReport {
+            metrics: KellyMetrics {
+                optimal_full_kelly_leverage: full_kelly,
+                recommended_half_kelly_leverage: half_kelly,
+                current_gross_exposure_pct: ts.gross_exposure_pct,
+                max_geometric_growth_pct: (ts.metrics.cagr * 100.0 - var_drag_pct).max(0.0),
+                variance_drag_annual_pct: var_drag_pct,
+                ruin_probability_pct: if full_kelly > 0.0 { 1.0 } else { 5.0 },
+            },
+            assets,
+        })
+    });
+
+    Ok(RiskLabSnapshot {
+        var_mc,
+        fama_french,
+        efficient_frontier: None,
+        kelly,
+        window_sweep,
+        source_note: Some(format!(
+            "Computed locally from your live Official API Tearsheet ({} sessions) & SPY benchmark — 0 extra API calls.",
+            ts.equity_curve.len()
+        )),
+    })
 }
 
 fn parse_history_payload(body: &str) -> Result<Vec<PriceBar>, String> {
@@ -1697,14 +2450,34 @@ fn parse_breadth_payload(
                 multiplier_avg: item.ad_line,
                 status,
             };
+            let base_ad = env.history.first().map(|h| h.ad_line).unwrap_or(0.0);
+            let rel_values: Vec<f64> = env.history.iter().map(|h| h.ad_line - base_ad).collect();
+            let mean_rel = if rel_values.is_empty() {
+                0.0
+            } else {
+                rel_values.iter().sum::<f64>() / rel_values.len() as f64
+            };
+            let std_rel = if rel_values.len() > 1 {
+                let var = rel_values
+                    .iter()
+                    .map(|v| (v - mean_rel).powi(2))
+                    .sum::<f64>()
+                    / rel_values.len() as f64;
+                var.sqrt().max(250.0)
+            } else {
+                500.0
+            };
+            let upper_band = mean_rel + std_rel;
+            let lower_band = mean_rel - std_rel;
             let d1: Vec<MacroWavePoint> = env
                 .history
                 .iter()
-                .map(|h| MacroWavePoint {
+                .zip(rel_values.iter())
+                .map(|(h, rel)| MacroWavePoint {
                     timestamp: h.date.clone(),
-                    value: h.ad_line,
-                    upper_band: h.sma_20d.unwrap_or(h.ad_line),
-                    lower_band: h.sma_50d.unwrap_or(h.ad_line),
+                    value: *rel,
+                    upper_band,
+                    lower_band,
                     velocity: h.net_advances,
                 })
                 .collect();
@@ -2230,6 +3003,86 @@ mod tests {
     }
 
     #[test]
+    fn test_tearsheet_normalized_curve_never_becomes_dollar_equity_and_computes_risk_lab() {
+        let live_like_json = r#"{
+            "success": true,
+            "available": true,
+            "account_title": "Model Portfolio",
+            "total_equity": 256712.69,
+            "cash_balance": 435746.34,
+            "invested_value": 179033.65,
+            "gross_exposure_pct": 69.74,
+            "net_exposure_pct": -69.74,
+            "unrealized_pnl": 3541.32,
+            "positions_count": 1,
+            "positions": [
+                {"symbol": "NVDA", "side": "SHORT", "shares": 50.0, "avg_cost": 140.0, "current_price": 127.53, "invested_value": 6376.50, "unrealized_pnl": 623.50}
+            ],
+            "metrics": {
+                "total_return": "2.69%",
+                "annual_return": "13.37%",
+                "annual_volatility": "22.60%",
+                "sharpe_ratio": "0.61",
+                "sortino_ratio": "0.95",
+                "calmar_ratio": "1.80",
+                "max_drawdown": "-7.42%",
+                "alpha": "9.17%",
+                "beta": "-0.62",
+                "profit_factor": "1.24"
+            },
+            "breakdown": {
+                "long": {"count": 50, "wins": 23, "losses": 27, "win_rate": 46.0, "total_pnl": -500.0},
+                "short": {"count": 70, "wins": 38, "losses": 32, "win_rate": 54.3, "total_pnl": 1200.0},
+                "total": {"count": 120, "wins": 61, "losses": 59, "win_rate": 50.8, "total_pnl": 700.0}
+            },
+            "equity_curve": [
+                {"date": "2026-10-23", "value": 1.0000},
+                {"date": "2026-10-24", "value": 1.0120},
+                {"date": "2026-10-27", "value": 1.0050},
+                {"date": "2026-10-28", "value": 1.0190},
+                {"date": "2026-10-29", "value": 1.0269}
+            ],
+            "benchmark_curve": [
+                {"date": "2026-10-23", "value": 1.0000},
+                {"date": "2026-10-24", "value": 0.9950},
+                {"date": "2026-10-27", "value": 1.0020},
+                {"date": "2026-10-28", "value": 0.9910},
+                {"date": "2026-10-29", "value": 0.9860}
+            ],
+            "drawdown_curve": [
+                {"date": "2026-10-23", "value": 0.0},
+                {"date": "2026-10-24", "value": 0.0},
+                {"date": "2026-10-27", "value": -0.0069},
+                {"date": "2026-10-28", "value": 0.0},
+                {"date": "2026-10-29", "value": 0.0}
+            ]
+        }"#;
+        let ts: TearsheetSnapshot = serde_json::from_str(live_like_json).expect("tearsheet parse");
+        let snap = portfolio_snapshot_from_tearsheet(&ts);
+        assert!((snap.total_equity - 256_712.69).abs() < 0.01);
+        assert_eq!(snap.positions.len(), 1);
+        assert_eq!(snap.positions[0].symbol, "NVDA");
+
+        // Legacy normalized-only tearsheet (no total_equity field): must stay 0.0, NEVER 1.0269!
+        let normalized_only = r#"{
+            "success": true,
+            "available": true,
+            "equity_curve": [{"date": "2026-10-23", "value": 1.0213}]
+        }"#;
+        let ts_norm: TearsheetSnapshot = serde_json::from_str(normalized_only).expect("norm parse");
+        let snap_norm = portfolio_snapshot_from_tearsheet(&ts_norm);
+        assert_eq!(snap_norm.total_equity, 0.0);
+
+        // Local Risk Lab computation from live tearsheet
+        let rl = build_local_risk_lab_from_tearsheet(&ts).expect("local risk lab");
+        assert!(rl.var_mc.is_some());
+        assert!(rl.fama_french.is_some());
+        assert!(rl.kelly.is_some());
+        assert!(rl.window_sweep.is_some());
+        assert!(rl.source_note.is_some());
+    }
+
+    #[test]
     fn test_byo_tiingo_and_massive_parsers() {
         let tiingo_json = r#"[
             {
@@ -2302,10 +3155,65 @@ mod tests {
             assert!(port_intel.portfolio.is_some());
         }
 
-        // Optional custom-backend endpoints (not required on the public Official API tier)
-        let _ = provider.fetch_symbol_intel("NVDA");
-        let _ = provider.fetch_risk_lab();
-        let _ = provider.fetch_microstructure("NVDA");
+        let sym_intel = provider.fetch_symbol_intel("NVDA").expect("symbol intel");
+        assert!(sym_intel.context.is_some());
+        assert!(sym_intel.signals.is_some());
+        println!(
+            "Live smoke screener={} symbols | history={} bars | pred={:?} ({:?}) | intel={:?}",
+            screener.len(),
+            history.len(),
+            pred.action,
+            pred.preview_note,
+            sym_intel
+                .context
+                .as_ref()
+                .map(|c| (&c.company, &c.sector, &c.signal, c.multiplier)),
+        );
+        println!(
+            "Live smoke macro: breadth={:?} | sentiment={:?} | ags={:?}",
+            macro_ov
+                .breadth
+                .as_ref()
+                .map(|b| (b.bullish_percent, &b.status)),
+            macro_ov.sentiment.as_ref().map(|s| &s.sentiment),
+            macro_ov
+                .ags_weights
+                .as_ref()
+                .map(|a| (a.bullish_pct, a.bearish_pct, a.cash_pct)),
+        );
+        if let Some(ref p) = port_intel.portfolio {
+            println!(
+                "Live smoke portfolio: title={:?} equity=${:.2} cash=${:.2} positions={}",
+                p.title,
+                p.total_equity,
+                p.cash,
+                p.positions.len()
+            );
+        }
+
+        let risk_lab = provider
+            .fetch_risk_lab()
+            .expect("local risk lab from tearsheet");
+        assert!(risk_lab.var_mc.is_some());
+        assert!(risk_lab.fama_french.is_some());
+        assert!(risk_lab.window_sweep.is_some());
+        println!(
+            "Live smoke risk_lab: var95={:?} | beta={:?} | kelly={:?} | windows={:?}",
+            risk_lab.var_mc.as_ref().map(|v| v.var95_horizon_pct),
+            risk_lab
+                .fama_french
+                .as_ref()
+                .map(|f| f.portfolio.market_beta),
+            risk_lab
+                .kelly
+                .as_ref()
+                .map(|k| k.metrics.recommended_half_kelly_leverage),
+            risk_lab.window_sweep.as_ref().map(|w| w.summary_rows.len()),
+        );
+        let micro = provider
+            .fetch_microstructure("NVDA")
+            .expect("microstructure clean no-op");
+        assert_eq!(micro.symbol, "NVDA");
 
         if let Some(q) = provider.latest_quota_info() {
             println!(

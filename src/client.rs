@@ -46,7 +46,7 @@ pub enum ApiEvent {
         symbol: String,
         result: Result<SymbolIntel, String>,
     },
-    PortfolioIntelLoaded(Result<PortfolioIntel, String>),
+    PortfolioIntelLoaded(Result<Box<PortfolioIntel>, String>),
     RiskLabLoaded(Result<RiskLabSnapshot, String>),
     MicrostructureLoaded(Result<MicrostructureSnapshot, String>),
     QuotaUpdated(Option<ApiQuotaInfo>),
@@ -97,9 +97,9 @@ impl ApiWorker {
                         let result = provider.fetch_symbol_intel(&symbol);
                         ApiEvent::SymbolIntelLoaded { symbol, result }
                     }
-                    ApiCommand::FetchPortfolioIntel => {
-                        ApiEvent::PortfolioIntelLoaded(provider.fetch_portfolio_intel())
-                    }
+                    ApiCommand::FetchPortfolioIntel => ApiEvent::PortfolioIntelLoaded(
+                        provider.fetch_portfolio_intel().map(Box::new),
+                    ),
                     ApiCommand::FetchRiskLab => ApiEvent::RiskLabLoaded(provider.fetch_risk_lab()),
                     ApiCommand::FetchMicrostructure { symbol } => {
                         ApiEvent::MicrostructureLoaded(provider.fetch_microstructure(&symbol))

@@ -43,7 +43,7 @@ impl Default for QuantLabUiState {
     fn default() -> Self {
         Self {
             active_tab: QuantLabTab::MacroBreadth,
-            macro_tf: MacroWaveTimeframe::H1,
+            macro_tf: MacroWaveTimeframe::D1,
             micro_symbol_input: "NVDA".to_string(),
             portfolio_filter: String::new(),
         }
@@ -263,25 +263,43 @@ pub fn draw_portfolio_tab(
                             ui.hyperlink_to("Get API Key ->", signup_url);
                         }
                     });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(format!("Total Equity: ${:.2}", port.total_equity));
-                        ui.separator();
-                        ui.label(format!("Cash: ${:.2}", port.cash));
-                        if let Some(inv) = port.invested_value {
+                    if port.total_equity > 0.0 || port.cash != 0.0 || !port.positions.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!("Total Equity: ${:.2}", port.total_equity));
                             ui.separator();
-                            ui.label(format!("Invested: ${:.2}", inv));
-                        }
-                        if let Some(gross) = port.gross_exposure_pct {
+                            ui.label(format!("Cash: ${:.2}", port.cash));
+                            if let Some(inv) = port.invested_value {
+                                ui.separator();
+                                ui.label(format!("Invested: ${:.2}", inv));
+                            }
+                            if let Some(gross) = port.gross_exposure_pct {
+                                ui.separator();
+                                ui.label(format!("Gross Exp: {:.1}%", gross));
+                            }
+                            if let Some(net) = port.net_exposure_pct {
+                                ui.separator();
+                                ui.label(format!("Net Exp: {:.1}%", net));
+                            }
+                            if port.unrealized_pnl != 0.0 {
+                                ui.separator();
+                                let upl_col = if port.unrealized_pnl >= 0.0 {
+                                    egui::Color32::from_rgb(80, 220, 120)
+                                } else {
+                                    egui::Color32::from_rgb(240, 95, 95)
+                                };
+                                ui.colored_label(
+                                    upl_col,
+                                    format!("Unrealized P&L: ${:+.2}", port.unrealized_pnl),
+                                );
+                            }
                             ui.separator();
-                            ui.label(format!("Gross Exp: {:.1}%", gross));
-                        }
-                        if let Some(net) = port.net_exposure_pct {
-                            ui.separator();
-                            ui.label(format!("Net Exp: {:.1}%", net));
-                        }
-                        ui.separator();
-                        ui.label(format!("Positions: {}", port.positions.len()));
-                    });
+                            ui.label(format!("Positions: {}", port.positions.len()));
+                        });
+                    } else {
+                        ui.small(
+                            "Connected to your read-only Official API Tearsheet (normalized return curves below).",
+                        );
+                    }
                 });
                 ui.add_space(6.0);
             } else if profile == ApiProfile::Official {
@@ -318,20 +336,121 @@ pub fn draw_portfolio_tab(
                         .striped(true)
                         .spacing([20.0, 4.0])
                         .show(ui, |ui| {
-                            ui.label(format!("CAGR: {:.1}%", m.cagr * 100.0));
+                            ui.label(format!("Total Return: {:+.2}%", m.total_return * 100.0));
+                            ui.label(format!("CAGR: {:+.1}%", m.cagr * 100.0));
                             ui.label(format!("Ann Vol: {:.1}%", m.annual_volatility * 100.0));
                             ui.label(format!("Sharpe: {:.2}", m.sharpe_ratio));
                             ui.label(format!("Sortino: {:.2}", m.sortino_ratio));
-                            ui.label(format!("Calmar: {:.2}", m.calmar_ratio));
                             ui.end_row();
 
                             ui.label(format!("Max DD: {:.2}%", m.max_drawdown * 100.0));
-                            ui.label(format!("VaR 95%: {:.2}%", m.var95 * 100.0));
-                            ui.label(format!("CVaR 95%: {:.2}%", m.cvar95 * 100.0));
+                            ui.label(format!("Calmar: {:.2}", m.calmar_ratio));
+                            ui.label(format!("Alpha: {:+.2}%", m.alpha * 100.0));
+                            ui.label(format!("Beta: {:.2}", m.beta));
                             ui.label(format!("Profit Factor: {:.2}", m.profit_factor));
-                            ui.label(format!("Tail Ratio: {:.2}", m.tail_ratio));
                             ui.end_row();
                         });
+
+                    if let Some(ref bd) = ts.breakdown {
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if let Some(ref tot) = bd.total {
+                                ui.small(format!(
+                                    "Closed Trades: {} ({}W / {}L, Win {:.1}%, Realized P&L ${:+.2})",
+                                    tot.count, tot.wins, tot.losses, tot.win_rate, tot.total_pnl
+                                ));
+                            }
+                            if let Some(ref lng) = bd.long {
+                                ui.separator();
+                                ui.small(format!(
+                                    "Long: {} ({:.1}% win, ${:+.2})",
+                                    lng.count, lng.win_rate, lng.total_pnl
+                                ));
+                            }
+                            if let Some(ref sht) = bd.short {
+                                ui.separator();
+                                ui.small(format!(
+                                    "Short: {} ({:.1}% win, ${:+.2})",
+                                    sht.count, sht.win_rate, sht.total_pnl
+                                ));
+                            }
+                        });
+                    }
+
+                    if ts.equity_curve.len() >= 2 {
+                        ui.add_space(6.0);
+                        let first_date = ts
+                            .equity_curve
+                            .first()
+                            .map(|p| p.date.as_str())
+                            .unwrap_or("");
+                        let last_date = ts
+                            .equity_curve
+                            .last()
+                            .map(|p| p.date.as_str())
+                            .unwrap_or("");
+                        ui.small(format!(
+                            "Cumulative Return vs SPY Benchmark (%) — {first_date} to {last_date} ({} sessions)",
+                            ts.equity_curve.len()
+                        ));
+                        let first_eq = ts.equity_curve[0].value.max(1e-9);
+                        let eq_pts: PlotPoints = ts
+                            .equity_curve
+                            .iter()
+                            .enumerate()
+                            .map(|(i, p)| [i as f64, ((p.value / first_eq) - 1.0) * 100.0])
+                            .collect();
+                        let bench_first = ts
+                            .benchmark_curve
+                            .first()
+                            .map(|p| p.value.max(1e-9))
+                            .unwrap_or(1.0);
+                        let bench_pts: PlotPoints = ts
+                            .benchmark_curve
+                            .iter()
+                            .enumerate()
+                            .map(|(i, p)| [i as f64, ((p.value / bench_first) - 1.0) * 100.0])
+                            .collect();
+                        let dd_pts: PlotPoints = ts
+                            .drawdown_curve
+                            .iter()
+                            .enumerate()
+                            .map(|(i, p)| [i as f64, p.value * 100.0])
+                            .collect();
+
+                        Plot::new("tearsheet_return_curve_plot")
+                            .height(190.0)
+                            .legend(Legend::default())
+                            .show(ui, |plot_ui| {
+                                plot_ui.hline(
+                                    HLine::new(0.0)
+                                        .name("0%")
+                                        .color(egui::Color32::from_gray(100)),
+                                );
+                                plot_ui.line(
+                                    Line::new(eq_pts)
+                                        .name("Portfolio Return (%)")
+                                        .width(2.2_f32)
+                                        .color(egui::Color32::from_rgb(70, 210, 120)),
+                                );
+                                if !ts.benchmark_curve.is_empty() {
+                                    plot_ui.line(
+                                        Line::new(bench_pts)
+                                            .name("SPY Benchmark (%)")
+                                            .width(1.6_f32)
+                                            .color(egui::Color32::from_rgb(120, 185, 255)),
+                                    );
+                                }
+                                if !ts.drawdown_curve.is_empty() {
+                                    plot_ui.line(
+                                        Line::new(dd_pts)
+                                            .name("Drawdown (%)")
+                                            .width(1.3_f32)
+                                            .color(egui::Color32::from_rgb(240, 95, 95)),
+                                    );
+                                }
+                            });
+                    }
                 });
                 ui.add_space(6.0);
             }
@@ -485,8 +604,15 @@ pub fn draw_portfolio_tab(
                                         action =
                                             QuantLabAction::OpenSymbolInSimulator(ord.symbol.clone());
                                     }
-                                    let act_col = if ord.action.contains("BUY") {
+                                    let act_upper = ord.action.to_ascii_uppercase();
+                                    let act_col = if act_upper.contains("BUY")
+                                        || act_upper.contains("LONG")
+                                    {
                                         egui::Color32::from_rgb(80, 220, 120)
+                                    } else if act_upper.contains("FLAT")
+                                        || act_upper.contains("HOLD")
+                                    {
+                                        egui::Color32::from_rgb(170, 185, 200)
                                     } else {
                                         egui::Color32::from_rgb(240, 95, 95)
                                     };
@@ -650,10 +776,19 @@ pub fn draw_quant_lab_tab(
                     });
 
                     if let Some(ref waves) = ov.macro_waves {
-                        let pts_slice = match state.macro_tf {
+                        let selected = match state.macro_tf {
                             MacroWaveTimeframe::H1 => &waves.h1,
                             MacroWaveTimeframe::H4 => &waves.h4,
                             MacroWaveTimeframe::D1 => &waves.d1,
+                        };
+                        let pts_slice = if !selected.is_empty() {
+                            selected
+                        } else if !waves.d1.is_empty() {
+                            &waves.d1
+                        } else if !waves.h4.is_empty() {
+                            &waves.h4
+                        } else {
+                            &waves.h1
                         };
                         ui.add_space(8.0);
                         ui.strong("Macro Breadth Waves & Velocity");
@@ -726,6 +861,10 @@ pub fn draw_quant_lab_tab(
                 };
 
                 egui::ScrollArea::vertical().show(ui, |ui| {
+                    if let Some(ref note) = rl.source_note {
+                        ui.colored_label(egui::Color32::from_rgb(130, 195, 255), note);
+                        ui.add_space(6.0);
+                    }
                     if let Some(ref var) = rl.var_mc {
                         ui.strong(format!(
                             "Monte Carlo VaR ({}d horizon, {} sims)",
@@ -1072,6 +1211,18 @@ pub fn draw_quant_lab_tab(
                 };
 
                 egui::ScrollArea::vertical().show(ui, |ui| {
+                    if ms.orderbook.is_none() && ms.vol_surface.is_none() {
+                        ui.group(|ui| {
+                            ui.strong("Offline Simulation Lab (Not Included in EOD Data API)");
+                            ui.label(
+                                "The QuantInvests Official Data API serves post-close EOD prices, signals, targets, NYSE breadth, and portfolio tearsheets — not live L2 orderbook depth or options implied-volatility surfaces.",
+                            );
+                            ui.small(
+                                "Switch the top-bar profile to 'Offline Mock' to explore the interactive synthetic L2 Orderbook & IV Smile lab, or configure custom QUANT_PATH_ORDERBOOK / QUANT_PATH_VOL_SURFACE routes in Settings.",
+                            );
+                        });
+                        return;
+                    }
                     if let Some(ref ob) = ms.orderbook {
                         ui.strong(format!("L2 Orderbook Depth — {}", ob.symbol));
                         ui.horizontal_wrapped(|ui| {

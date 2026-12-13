@@ -5,6 +5,8 @@ use std::path::Path;
 
 pub const DEFAULT_ENV_PATH: &str = ".env";
 pub const DEFAULT_OFFICIAL_API_BASE_URL: &str = "https://quant-api.quantinvests.com";
+pub const DEFAULT_PUBLIC_PORTFOLIO_PAGE_PATH: &str = "/api/v1/public/portfolio-page";
+pub const DEFAULT_PUBLIC_PIPELINE_MAP_PATH: &str = "/api/v1/public/pipeline-map";
 pub const DEFAULT_API_SIGNUP_URL: &str = "https://app.quantinvests.com/welcome";
 pub const DEFAULT_API_SETTINGS_URL: &str = "https://app.quantinvests.com/settings";
 pub const DEFAULT_API_PRICING_URL: &str = "https://app.quantinvests.com/pricing#data-api";
@@ -468,6 +470,17 @@ impl AppConfig {
                 .api_base_url
                 .as_deref()
                 .is_some_and(|u| !u.trim().is_empty())
+    }
+
+    /// True when connected to the hosted QuantInvests Official Data API host.
+    pub fn is_official_hosted_api(&self) -> bool {
+        self.api_base_url
+            .as_deref()
+            .map(|u| {
+                let norm = u.trim().trim_end_matches('/').to_ascii_lowercase();
+                norm == DEFAULT_OFFICIAL_API_BASE_URL || norm == "https://app.quantinvests.com"
+            })
+            .unwrap_or(false)
     }
 
     /// Returns `true` when an API key, JWT token, or username+password are configured.

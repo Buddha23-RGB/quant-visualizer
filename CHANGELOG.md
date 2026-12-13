@@ -1,3 +1,17 @@
+## [0.1.3] - 2026-12-13
+
+### Fixed — Official Data API End-to-End Wiring & UX
+- **No more fractional-ratio `$1.02` equity or `$0.00` portfolio card:** `RestApiProvider` no longer copies normalized `equity_curve` wealth ratios (`~1.02`) into dollar `total_equity`. Live `/api/v1/portfolio/tearsheet` balances (`total_equity`, `cash_balance`, `invested_value`, `gross_exposure_pct`, `net_exposure_pct`, `unrealized_pnl`, and open `positions`) now populate the Portfolio tab directly, while normalized `equity_curve`, `benchmark_curve` (SPY), and `drawdown_curve` render as a **Cumulative Return (%) vs SPY** chart with Long/Short closed-trade breakdown.
+- **Immediate real bars on Official API connect:** Connecting with an `X-API-KEY` now automatically switches the Simulator from `Synthetic Tick` into `Historical Replay` and preloads a readable initial window (all loaded bars for short windows like the 14-day Free Trial, or an initial warm-up window for 90d+ histories) instead of displaying a single dot (`Bar 1 / 10`).
+- **Full 44-instrument live Screener at 0 quota cost:** Official API Screener now loads all 44 tracked QuantInvests instruments from `/api/v1/public/portfolio-page` + `/api/v1/public/pipeline-map` (with real post-close prices, multipliers, trends, quality scores, sectors, and support/resistance) instead of returning only 1 high-conviction row.
+- **Zero wasted 404 calls on Symbol Intel, Quant Lab, & Microstructure:**
+  - `Symbol Intel` derives live company, sector, signal, multiplier, quality score, S/R, RSI, and CI directly from real QuantInvests endpoints without calling nonexistent `/market/{symbol}/context|signals`.
+  - `Check Model Signal` enriches after-hours `{available: false}` intraday responses with the latest post-close EOD signal and date instead of empty `HOLD 0%`.
+  - `Quant Lab -> Macro & Breadth` wires NYSE `/api/v1/data/breadth` (normalized relative A/D wave defaulting to `1d`) + live `pipeline-map` sentiment & Long/Short/Flat split without 404s.
+  - `Quant Lab -> Risk & Portfolio Models` computes client-side 10-day VaR/CVaR, SPY OLS Beta/Alpha/R², Kelly Criterion, and multi-window lookback sweeps directly from the authenticated Tearsheet at 0 extra API calls.
+  - `Quant Lab -> Orderbook & Vol Surface` cleanly notes that L2 Orderbook & IV Surface are Offline Simulation labs when using the EOD Data API instead of firing 404 errors.
+- **UI Polish & Quota Hygiene:** Connecting Official API uses just **1 metered call** (validating the key, loading live `NVDA` bars, and showing `API: rem/lim left`), and `LONG` targets in Daily Target Weights now render green instead of red.
+
 ## [0.1.2] - 2026-12-10
 ### Security & Robustness
 - **HTTPS-by-Default & URL/Route Validation:** Plaintext `http://` is blocked by default for credential-bearing endpoints (requires explicit opt-in via `QUANT_ALLOW_INSECURE_HTTP=true` or the UI local-dev checkbox). Base URLs, route overrides, and `{symbol}` path segments are structurally validated and percent-encoded.

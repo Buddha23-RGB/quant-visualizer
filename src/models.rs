@@ -800,6 +800,16 @@ pub struct SymbolContext {
     pub quality_score: f64,
     #[serde(default)]
     pub signal: String,
+    #[serde(default)]
+    pub support: Option<f64>,
+    #[serde(default)]
+    pub resistance: Option<f64>,
+    #[serde(default)]
+    pub trend: Option<String>,
+    #[serde(default)]
+    pub multiplier: Option<f64>,
+    #[serde(default)]
+    pub allocation_pct: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -893,6 +903,30 @@ pub struct TearsheetAudit {
     pub fama_french_r2: f64,
 }
 
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct TearsheetBreakdownSide {
+    #[serde(default)]
+    pub count: usize,
+    #[serde(default)]
+    pub wins: usize,
+    #[serde(default)]
+    pub losses: usize,
+    #[serde(default)]
+    pub win_rate: f64,
+    #[serde(default)]
+    pub total_pnl: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct TearsheetBreakdown {
+    #[serde(default)]
+    pub long: Option<TearsheetBreakdownSide>,
+    #[serde(default)]
+    pub short: Option<TearsheetBreakdownSide>,
+    #[serde(default)]
+    pub total: Option<TearsheetBreakdownSide>,
+}
+
 /// Response from `GET {QUANT_PATH_TEARSHEET}`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct TearsheetSnapshot {
@@ -900,6 +934,8 @@ pub struct TearsheetSnapshot {
     pub available: Option<bool>,
     #[serde(default)]
     pub success: Option<bool>,
+    #[serde(default)]
+    pub message: Option<String>,
     #[serde(default)]
     pub account_title: String,
     #[serde(default)]
@@ -911,13 +947,122 @@ pub struct TearsheetSnapshot {
     #[serde(default)]
     pub gross_exposure_pct: f64,
     #[serde(default)]
+    pub net_exposure_pct: f64,
+    #[serde(default)]
+    pub unrealized_pnl: f64,
+    #[serde(default)]
     pub positions_count: usize,
+    #[serde(default)]
+    pub positions: Vec<PositionSnapshot>,
     #[serde(default)]
     pub metrics: TearsheetMetrics,
     #[serde(default)]
     pub audit: Option<TearsheetAudit>,
     #[serde(default)]
+    pub breakdown: Option<TearsheetBreakdown>,
+    #[serde(default)]
     pub equity_curve: Vec<EquityCurvePoint>,
+    #[serde(default)]
+    pub benchmark_curve: Vec<EquityCurvePoint>,
+    #[serde(default)]
+    pub drawdown_curve: Vec<EquityCurvePoint>,
+}
+
+/// Single instrument row from public `GET /api/v1/public/portfolio-page`.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct PublicPortfolioRow {
+    #[serde(default)]
+    pub symbol: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub date: String,
+    #[serde(default)]
+    pub close: f64,
+    #[serde(default)]
+    pub direction: String,
+    #[serde(default)]
+    pub trend: Option<String>,
+    #[serde(default)]
+    pub support: Option<f64>,
+    #[serde(default)]
+    pub resistance: Option<f64>,
+    #[serde(default, alias = "signalMultiplier")]
+    pub signal_multiplier: Option<f64>,
+    #[serde(default)]
+    pub multiplier: Option<f64>,
+    #[serde(default, alias = "allocationPct")]
+    pub allocation_pct: Option<f64>,
+    #[serde(default, alias = "signedAllocationPct")]
+    pub signed_allocation_pct: Option<f64>,
+    #[serde(default, alias = "qualityScore")]
+    pub quality_score: Option<f64>,
+}
+
+/// Public strategy output from `GET /api/v1/public/portfolio-page` (unauthenticated, 0 quota).
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct PublicPortfolioPageResponse {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default, alias = "portfolioDate")]
+    pub portfolio_date: String,
+    #[serde(default, alias = "totalValue")]
+    pub total_value: Option<f64>,
+    #[serde(default)]
+    pub rows: Vec<PublicPortfolioRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct PublicPipelineCounts {
+    #[serde(default, alias = "totalSignals")]
+    pub total_signals: usize,
+    #[serde(default)]
+    pub longs: usize,
+    #[serde(default)]
+    pub shorts: usize,
+    #[serde(default)]
+    pub flats: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct PublicMarketRead {
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default, alias = "asOf")]
+    pub as_of: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct PublicPipelineInstrument {
+    #[serde(default)]
+    pub symbol: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub sector: String,
+    #[serde(default)]
+    pub direction: String,
+    #[serde(default)]
+    pub multiplier: f64,
+    #[serde(default)]
+    pub trend: Option<String>,
+    #[serde(default)]
+    pub strength: f64,
+}
+
+/// Public universe + macro read from `GET /api/v1/public/pipeline-map` (unauthenticated, 0 quota).
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct PublicPipelineMapResponse {
+    #[serde(default, alias = "asOf")]
+    pub as_of: Option<String>,
+    #[serde(default)]
+    pub counts: PublicPipelineCounts,
+    #[serde(default, alias = "marketRead")]
+    pub market_read: Option<PublicMarketRead>,
+    #[serde(default)]
+    pub instruments: Vec<PublicPipelineInstrument>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -1195,6 +1340,7 @@ pub struct RiskLabSnapshot {
     pub efficient_frontier: Option<EfficientFrontierReport>,
     pub kelly: Option<KellyCriterionReport>,
     pub window_sweep: Option<WindowSweepReport>,
+    pub source_note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

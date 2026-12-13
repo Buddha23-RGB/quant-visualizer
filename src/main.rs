@@ -405,10 +405,13 @@ impl QuantApp {
         let _ = self.worker.send(ApiCommand::FetchSymbolIntel {
             symbol: self.active_symbol.clone(),
         });
+        if self.is_online && self.data_source == DataSource::SyntheticTick {
+            // Connecting Official API should immediately display real market bars
+            // rather than leaving the Simulator chart stuck on synthetic ticks.
+            self.data_source = DataSource::HistoricalReplay;
+        }
         if self.mode == AppMode::Portfolio {
             self.request_portfolio_intel();
-        } else if self.is_online {
-            let _ = self.worker.send(ApiCommand::FetchPortfolio);
         }
         if self.mode == AppMode::QuantLab {
             self.request_market_overview();
@@ -536,10 +539,12 @@ impl QuantApp {
                 ApiEvent::PortfolioLoaded(res) => match res {
                     Ok(snapshot) => {
                         self.last_error = None;
-                        self.status_note = Some(format!(
-                            "API Cash: ${:.2} | Equity: ${:.2}",
-                            snapshot.cash, snapshot.total_equity
-                        ));
+                        if snapshot.total_equity > 0.0 || snapshot.cash != 0.0 {
+                            self.status_note = Some(format!(
+                                "API Cash: ${:.2} | Equity: ${:.2}",
+                                snapshot.cash, snapshot.total_equity
+                            ));
+                        }
                     }
                     Err(err) => self.last_error = Some(err),
                 },
@@ -575,13 +580,15 @@ impl QuantApp {
                     match res {
                         Ok(intel) => {
                             self.last_error = None;
-                            if let Some(ref p) = intel.portfolio {
+                            if let Some(ref p) = intel.portfolio
+                                && (p.total_equity > 0.0 || p.cash != 0.0)
+                            {
                                 self.status_note = Some(format!(
                                     "Portfolio Equity: ${:.2} | Cash: ${:.2}",
                                     p.total_equity, p.cash
                                 ));
                             }
-                            self.portfolio_intel = Some(intel);
+                            self.portfolio_intel = Some(*intel);
                         }
                         Err(err) => self.last_error = Some(err),
                     }
@@ -707,13 +714,39 @@ impl QuantApp {
     fn load_initial_replay_bar(&mut self) {
         self.prices.clear();
         self.equity_history.clear();
-        if let Some(first) = self.replay.step() {
-            let price = first.close;
-            self.prices.push(price);
-            self.paper.update_mark_price(&self.active_symbol, price);
-            self.equity_history
-                .push(self.paper.total_equity(&self.active_symbol, price));
-            self.companion.reset_shadow_session(price);
+        let (_, total) = self.replay.progress();
+        if total == 0 {
+            return;
+        }
+        // For short windows (e.g. Free Trial 14-day = ~10 sessions), display all loaded bars
+        // immediately so the chart, SMA, CI, and Multiplier curves are readable right away.
+        // For longer histories, preload an initial warm-up window and leave the rest for Play/Step.
+        let initial_bars = if total <= 25 {
+            total
+        } else {
+            (total / 2).clamp(15, 35)
+        };
+        let mut last_price = None;
+        for idx in 0..initial_bars {
+            if let Some(bar) = self.replay.step() {
+                let price = bar.close;
+                self.prices.push(price);
+                self.paper.update_mark_price(&self.active_symbol, price);
+                self.equity_history
+                    .push(self.paper.total_equity(&self.active_symbol, price));
+                if idx == 0 {
+                    self.companion.reset_shadow_session(price);
+                }
+                last_price = Some(price);
+            }
+        }
+        if let Some(p) = last_price
+            && self.is_online
+        {
+            self.status_note = Some(format!(
+                "Loaded {} ({} real EOD bars, latest ${p:.2})",
+                self.active_symbol, total
+            ));
         }
     }
 
@@ -1355,7 +1388,7 @@ impl QuantApp {
                                 } else {
                                     egui::Color32::from_rgb(155, 205, 240)
                                 };
-                                ui.colored_label(q_col, format!("Quota: {rem}/{lim}"))
+                                ui.colored_label(q_col, format!("API: {rem}/{lim} left"))
                                     .on_hover_text("Remaining daily Data API calls (resets at UTC midnight). EOD data is cached locally for 45 min.");
                             }
                             if q.history_limit_days == Some(14) {
@@ -1629,7 +1662,13 @@ impl QuantApp {
                                 } else {
                                     ""
                                 };
-                                ui.label(format!("Bar {cur} / {total}{suffix}"));
+                                let date_hint = self
+                                    .replay
+                                    .visible_bars()
+                                    .last()
+                                    .map(|b| format!(" ({})", b.date))
+                                    .unwrap_or_default();
+                                ui.label(format!("Bars {cur}/{total}{date_hint}{suffix}"));
                             }
                         }
                         ui.separator();
@@ -2136,10 +2175,29 @@ impl QuantApp {
                                     ctx_data.company, ctx_data.sector
                                 ));
                             }
-                            ui.small(format!(
-                                "P/E: {:.1} | Beta: {:.2} | Pulse: {:.0}",
-                                ctx_data.pe_ratio, ctx_data.beta, ctx_data.sentiment_pulse
-                            ));
+                            if ctx_data.pe_ratio != 0.0 || ctx_data.beta != 0.0 {
+                                ui.small(format!(
+                                    "P/E: {:.1} | Beta: {:.2} | Pulse: {:.0}",
+                                    ctx_data.pe_ratio, ctx_data.beta, ctx_data.sentiment_pulse
+                                ));
+                            } else {
+                                let mult_txt = ctx_data
+                                    .multiplier
+                                    .map(|m| format!("{m:+.1}x"))
+                                    .unwrap_or_else(|| "-".to_string());
+                                ui.small(format!(
+                                    "Signal: {} | Mult: {} | Quality: {:.0}",
+                                    ctx_data.signal, mult_txt, ctx_data.quality_score
+                                ));
+                                if let (Some(sup), Some(res)) =
+                                    (ctx_data.support, ctx_data.resistance)
+                                {
+                                    let trend_txt = ctx_data.trend.as_deref().unwrap_or("-");
+                                    ui.small(format!(
+                                        "S/R: ${sup:.2} / ${res:.2} | {trend_txt}"
+                                    ));
+                                }
+                            }
                         }
                         if let Some(ref sig) = intel.signals {
                             let c = &sig.components;
