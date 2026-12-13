@@ -11,3 +11,5 @@
 .agents/
 .mindgraph/
 *.lnk
+.learning_graph.json
+.learning_graph.json.tmp

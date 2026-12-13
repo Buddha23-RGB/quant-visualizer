@@ -1,8 +1,9 @@
+use crate::learning_harness::LearningHarnessState;
 use eframe::egui;
 use egui_plot::{HLine, Legend, Line, Plot, PlotPoints, VLine};
 use std::f64::consts::{PI, SQRT_2};
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LessonTopic {
     Sectors,
     IndexStocks,
@@ -16,7 +17,7 @@ pub enum LessonTopic {
 }
 
 impl LessonTopic {
-    fn title(self) -> &'static str {
+    pub fn title(self) -> &'static str {
         match self {
             LessonTopic::Sectors => "1. What is a Sector?",
             LessonTopic::IndexStocks => "2. What is an Index Stock?",
@@ -882,7 +883,7 @@ pub fn risk_limit_utilization_pct(loss_k: f64, limit_k: f64) -> f64 {
     (loss_k / limit_k) * 100.0
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Sector {
     Technology,
     Healthcare,
@@ -968,7 +969,7 @@ const SAMPLE_STOCKS: &[SampleStock] = &[
     },
 ];
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PositionSide {
     Long,
     Short,
@@ -1062,6 +1063,7 @@ pub struct LessonsState {
     ea_buyback_eq_m: f64,
     ea_buyback_amt_m: f64,
     ea_buyback_cost_pct: f64,
+    harness: LearningHarnessState,
 }
 
 impl Default for LessonsState {
@@ -1138,6 +1140,7 @@ impl Default for LessonsState {
             ea_buyback_eq_m: 1_000.0,
             ea_buyback_amt_m: 300.0,
             ea_buyback_cost_pct: 4.5,
+            harness: LearningHarnessState::default(),
         }
     }
 }
@@ -1180,11 +1183,23 @@ impl LessonsState {
                         LessonTopic::FinancialRatios,
                         LessonTopic::ExecutionAndAccounting,
                     ] {
+                        let (held, total) = self.harness.graph.held_count_for_topic(topic);
+                        let suffix = if total > 0 && held == total {
+                            " [✓]".to_string()
+                        } else if held > 0 {
+                            format!(" [{held}/{total}]")
+                        } else {
+                            String::new()
+                        };
                         if ui
-                            .selectable_label(self.topic == topic, topic.title())
+                            .selectable_label(
+                                self.topic == topic,
+                                format!("{}{suffix}", topic.title()),
+                            )
                             .clicked()
                         {
                             self.topic = topic;
+                            self.harness.on_topic_changed(topic);
                         }
                     }
 
@@ -1237,17 +1252,31 @@ impl LessonsState {
                 });
             });
 
-        egui::CentralPanel::default().show(ctx, |ui| match self.topic {
-            LessonTopic::Sectors => self.show_sector_visual(ui),
-            LessonTopic::IndexStocks => self.show_index_visual(ui),
-            LessonTopic::LongVsShort => self.show_long_short_visual(ui),
-            LessonTopic::TradingDeskLadder => self.show_desk_ladder_visual(ui),
-            LessonTopic::RiskParityFund => self.show_risk_parity_visual(ui),
-            LessonTopic::OptionsAndGreeks => self.show_options_visual(ui),
-            LessonTopic::HedgeFundJourney => self.show_hedge_fund_visual(ui),
-            LessonTopic::FinancialRatios => self.show_ratios_visual(ui),
-            LessonTopic::ExecutionAndAccounting => self.show_exec_accounting_visual(ui),
+        let mut requested_topic: Option<LessonTopic> = None;
+        egui::CentralPanel::default().show(ctx, |ui| {
+            self.harness.show_mode_bar(ui, self.topic);
+            let (show_lab, jump) = self.harness.show_panel(ui, self.topic);
+            if jump.is_some() {
+                requested_topic = jump;
+            }
+            if show_lab {
+                match self.topic {
+                    LessonTopic::Sectors => self.show_sector_visual(ui),
+                    LessonTopic::IndexStocks => self.show_index_visual(ui),
+                    LessonTopic::LongVsShort => self.show_long_short_visual(ui),
+                    LessonTopic::TradingDeskLadder => self.show_desk_ladder_visual(ui),
+                    LessonTopic::RiskParityFund => self.show_risk_parity_visual(ui),
+                    LessonTopic::OptionsAndGreeks => self.show_options_visual(ui),
+                    LessonTopic::HedgeFundJourney => self.show_hedge_fund_visual(ui),
+                    LessonTopic::FinancialRatios => self.show_ratios_visual(ui),
+                    LessonTopic::ExecutionAndAccounting => self.show_exec_accounting_visual(ui),
+                }
+            }
         });
+        if let Some(next_topic) = requested_topic {
+            self.topic = next_topic;
+            self.harness.on_topic_changed(next_topic);
+        }
     }
 
     // ------------------------------------------------------------------------

@@ -1,3 +1,13 @@
+## [0.1.4] - 2026-12-13
+
+### Added — Structured 4-Stage Learning Harness & Persistent Knowledge Graph (`Market Lessons`)
+- **Clean-room 4-stage mastery loop (`src/learning_harness.rs` + `src/lessons.rs`):** Upgraded all 9 interactive quantitative Market Lessons with a structured `Measure -> Plan -> Teach (Step + Live Lab) -> Unlabeled Practice` workflow and persistent Knowledge Graph:
+  - **1. Measure (Diagnostic Probe):** Brackets where understanding ends with answer choice, epistemic confidence (`Guessing / Unsure / Fairly Sure / Obviously True`), and a **Think-Out-Loud** reasoning box; automatically prunes already-held propositions from the minimal lesson path.
+  - **2. Dependency Plan (Minimal Prerequisite Tree):** Maps 27 chained propositions (`Foundation -> Derivation -> Goal`) with cross-lesson prerequisite edges (`Sectors -> Index Stocks -> Risk Parity`, `Long vs Short -> Trading Desk -> Options & Greeks -> Hedge Fund Economics`, `Financial Ratios -> Execution & Accounting`).
+  - **3. Teach (Step + Live Interactive Lab):** Pairs each single atomic proposition with a live lab prompt right above the interactive charts/calculators, ending every step with an immediate check and targeted misconception repair before building on top of it.
+  - **4. Unlabeled Cross-Topic Practice:** Poses 6 real-world market scenarios without naming which lesson or formula applies first, prioritizing `Needs Repair` and `Unprobed` concepts automatically.
+  - **Persistent Local Knowledge Graph (`.learning_graph.json`):** Stores held propositions, prerequisite chains, confidence, and learner reasoning notes strictly locally (5 MiB safety ceiling, atomic save, gitignored, 0 PII / 0 cloud calls), plus `Free Explore` mode anytime.
+
 ## [0.1.3] - 2026-12-13
 
 ### Fixed — Official Data API End-to-End Wiring & UX

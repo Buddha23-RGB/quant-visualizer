@@ -6,6 +6,7 @@ mod companion;
 mod config;
 mod csv_import;
 mod dialogs;
+mod learning_harness;
 mod lessons;
 mod models;
 mod paper_account;
