@@ -1,3 +1,11 @@
+## [0.1.6] - 2026-12-14
+
+### Added
+- **In-App Release Checker & 1-Click Verified Auto-Updater (`src/updater.rs`):**
+  - Connects to the public, zero-quota server-side release manifest (`GET /api/v1/releases/quant-visualizer/latest`) automatically at startup in Official API mode, or on-demand via the sidebar **Check for Updates** button in Offline mode (strict offline-first: zero background calls in Offline mode).
+  - Displays a **Sidebar Update Banner** (plus a top-bar `Update vX.Y.Z` indicator) with collapsible release notes whenever a newer version is published.
+  - **Hardened 1-Click Update & Relaunch (Windows `x86_64`):** enforces pinned HTTPS host allowlisting across every redirect hop (`github.com/Buddha23-RGB/quant-visualizer/releases/`, GitHub asset CDN, and `quantinvests.com`), 50 MiB download ceiling, pure-Rust FIPS-180-4 SHA-256 verification against the server manifest, and a rollback-safe PowerShell swap script that replaces only `quant-visualizer.exe` and helper files while preserving `.env`, `.paper_account.json`, `.trade_training_log.jsonl`, `.learning_graph.json`, and `.companion_memory.json`.
+
 ## [0.1.5] - 2026-12-14
 
 ### Added

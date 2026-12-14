@@ -15,6 +15,7 @@ mod quant_lab;
 mod replay;
 mod settings_tab;
 mod trade_logger;
+mod updater;
 
 use analytics::TrendRegime;
 use client::{ApiCommand, ApiEvent, ApiWorker};
@@ -47,6 +48,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use trade_logger::{
     DEFAULT_TRADE_LOG_CSV, DEFAULT_TRADE_LOG_JSONL, TradeTrainingLogger, TrainingTradeRecord,
 };
+use updater::UpdaterState;
 
 fn load_app_icon() -> egui::IconData {
     egui::IconData {
@@ -247,6 +249,7 @@ struct QuantApp {
     microstructure: Option<MicrostructureSnapshot>,
     micro_loading: bool,
     quant_lab_ui: QuantLabUiState,
+    updater: UpdaterState,
 }
 
 impl QuantApp {
@@ -380,8 +383,13 @@ impl QuantApp {
             microstructure: None,
             micro_loading: false,
             quant_lab_ui: QuantLabUiState::default(),
+            updater: UpdaterState::default(),
         };
         app.seed_history(40);
+        if app.config.is_online_configured() && app.config.profile == ApiProfile::Official {
+            app.updater
+                .check_for_updates(app.config.api_base_url.as_deref(), app.egui_ctx.clone());
+        }
         app
     }
 
@@ -1141,6 +1149,20 @@ impl QuantApp {
                         .small()
                         .color(BRAND_MUTED),
                 );
+                if let Some(m) = self.updater.manifest.as_ref().filter(|_| self.updater.has_update()) {
+                    let lbl = format!("Update v{}", m.latest_version);
+                    if ui
+                        .small_button(
+                            egui::RichText::new(lbl)
+                                .strong()
+                                .color(egui::Color32::from_rgb(56, 189, 128)),
+                        )
+                        .on_hover_text("Click to open the Simulator sidebar updater and install the verified release.")
+                        .clicked()
+                    {
+                        self.mode = AppMode::Simulator;
+                    }
+                }
                 ui.separator();
 
                 if ui
@@ -1607,6 +1629,7 @@ impl QuantApp {
             .min_width(290.0)
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
+                    self.updater.show_sidebar_banner(ui, ctx);
                     let price = self.current_price();
                     let active_sym = self.active_symbol.clone();
                     let active_shares = self.paper.shares_of(&active_sym);
@@ -2547,6 +2570,14 @@ impl QuantApp {
                             ));
                         }
                     }
+
+                    let manifest_base = if self.config.profile == ApiProfile::Official {
+                        self.config.api_base_url.as_deref()
+                    } else {
+                        None
+                    };
+                    self.updater
+                        .show_sidebar_footer_control(ui, manifest_base, ctx);
                 });
             });
 
@@ -3163,6 +3194,15 @@ impl QuantApp {
 impl eframe::App for QuantApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_worker_events();
+        self.updater.poll();
+        if self.updater.should_close_for_restart {
+            let _ = self
+                .paper
+                .save_to_file(Path::new(DEFAULT_PAPER_ACCOUNT_PATH));
+            let _ = self.companion.save_to_file(Path::new(DEFAULT_BRAIN_PATH));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
 
         let now = Instant::now();
         let dt = now.duration_since(self.last_step).as_secs_f64();
