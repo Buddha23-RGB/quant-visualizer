@@ -1,3 +1,15 @@
+## [0.1.5] - 2026-12-14
+
+### Added
+- **Lesson 10: Quant Desk & Career Paths (`LessonTopic::QuantDeskAndCareers`):**
+  - Interactive 3-tab workbench inside `Market Lessons`:
+    1. **Roles & Feedback Loop:** Explore `Quant Researcher`, `Quant Trader`, `Quant Developer (Strategy Team)`, `Quant Developer (Core Tech/Infra)`, and `Risk Analyst`, and trace the `Research -> Engineering -> Execution -> Reconciliation` loop.
+    2. **Desk Horizon Comparator:** Compare `Prop / HFT Desk`, `Systematic Equity / Hedge Fund (EOD — QuantInvests)`, and `Bank Front Office` priorities across latency, signal research, risk/ledger integrity, and compliance.
+    3. **Career Roadmap & GitHub Portfolio Scorer:** 5-step ordered learning path plus an interactive deterministic portfolio readiness evaluator (unit-tested) contrasting verifiable engineering proof against cherry-picked in-sample backtests.
+- **Expanded 4-Stage Learning Harness (`src/learning_harness.rs`):**
+  - Expanded curriculum from `27` to **`32` chained propositions** (+5 propositions for Lesson 10 with cross-lesson prerequisite edges into `TradingDeskLadder`, `RiskParityFund`, and `ExecutionAndAccounting`).
+  - Expanded Unlabeled Cross-Topic Practice from `6` to **`8` scenarios** (`prac_desk_feedback_loop` and `prac_career_lane_proof`).
+
 ## [0.1.4] - 2026-12-13
 
 ### Added — Structured 4-Stage Learning Harness & Persistent Knowledge Graph (`Market Lessons`)

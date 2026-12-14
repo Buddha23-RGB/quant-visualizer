@@ -14,6 +14,7 @@ pub enum LessonTopic {
     HedgeFundJourney,
     FinancialRatios,
     ExecutionAndAccounting,
+    QuantDeskAndCareers,
 }
 
 impl LessonTopic {
@@ -28,7 +29,107 @@ impl LessonTopic {
             LessonTopic::HedgeFundJourney => "7. Launching a Hedge Fund",
             LessonTopic::FinancialRatios => "8. Financial Ratios (P/E, EBITDA)",
             LessonTopic::ExecutionAndAccounting => "9. Execution, CCC & Accounting",
+            LessonTopic::QuantDeskAndCareers => "10. Quant Desk & Career Paths",
         }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QuantDeskTab {
+    RolesAndLoop,
+    HorizonComparator,
+    PortfolioReadiness,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QuantRole {
+    Researcher,
+    Trader,
+    StrategyDev,
+    CoreInfraEng,
+    RiskAnalyst,
+}
+
+impl QuantRole {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Researcher => "Quant Researcher",
+            Self::Trader => "Quant Trader",
+            Self::StrategyDev => "Quant Dev (Strategy Team)",
+            Self::CoreInfraEng => "Quant Dev (Core Tech / Infra)",
+            Self::RiskAnalyst => "Risk Analyst",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeskEnvironment {
+    PropHft,
+    SystematicEod,
+    BankFrontOffice,
+}
+
+impl DeskEnvironment {
+    fn label(self) -> &'static str {
+        match self {
+            Self::PropHft => "Prop / HFT Desk",
+            Self::SystematicEod => "Systematic Equity / EOD Fund",
+            Self::BankFrontOffice => "Bank Front Office",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortfolioReadinessInput {
+    pub reproducible_api_pipeline: bool,
+    pub explicit_slippage_model: bool,
+    pub automated_unit_tests: bool,
+    pub intact_drawdown_ledger: bool,
+    pub out_of_sample_validation: bool,
+    pub red_flag_in_sample_only: bool,
+    pub red_flag_zero_costs: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortfolioReadinessScore {
+    pub score_pct: u8,
+    pub strengths: usize,
+    pub red_flags: usize,
+    pub verdict: &'static str,
+}
+
+pub fn compute_portfolio_readiness(input: PortfolioReadinessInput) -> PortfolioReadinessScore {
+    let strengths = [
+        input.reproducible_api_pipeline,
+        input.explicit_slippage_model,
+        input.automated_unit_tests,
+        input.intact_drawdown_ledger,
+        input.out_of_sample_validation,
+    ]
+    .into_iter()
+    .filter(|&v| v)
+    .count();
+
+    let red_flags = [input.red_flag_in_sample_only, input.red_flag_zero_costs]
+        .into_iter()
+        .filter(|&v| v)
+        .count();
+
+    let raw = (strengths as i32 * 20) - (red_flags as i32 * 25);
+    let score_pct = raw.clamp(0, 100) as u8;
+    let verdict = if score_pct >= 80 && red_flags == 0 {
+        "Desk-Ready Portfolio: reproducible, tested, and honest about friction and drawdowns."
+    } else if score_pct >= 50 {
+        "Solid Foundation: add missing validation controls and clear any backtest red flags."
+    } else {
+        "Needs Hardening: hiring desks treat untested or frictionless in-sample curves with skepticism."
+    };
+
+    PortfolioReadinessScore {
+        score_pct,
+        strengths,
+        red_flags,
+        verdict,
     }
 }
 
@@ -1063,6 +1164,12 @@ pub struct LessonsState {
     ea_buyback_eq_m: f64,
     ea_buyback_amt_m: f64,
     ea_buyback_cost_pct: f64,
+
+    // Lesson 10: Quant Desk & Career Paths
+    qd_tab: QuantDeskTab,
+    qd_role: QuantRole,
+    qd_env: DeskEnvironment,
+    qd_portfolio: PortfolioReadinessInput,
     harness: LearningHarnessState,
 }
 
@@ -1140,6 +1247,18 @@ impl Default for LessonsState {
             ea_buyback_eq_m: 1_000.0,
             ea_buyback_amt_m: 300.0,
             ea_buyback_cost_pct: 4.5,
+            qd_tab: QuantDeskTab::RolesAndLoop,
+            qd_role: QuantRole::StrategyDev,
+            qd_env: DeskEnvironment::SystematicEod,
+            qd_portfolio: PortfolioReadinessInput {
+                reproducible_api_pipeline: true,
+                explicit_slippage_model: true,
+                automated_unit_tests: true,
+                intact_drawdown_ledger: true,
+                out_of_sample_validation: false,
+                red_flag_in_sample_only: false,
+                red_flag_zero_costs: false,
+            },
             harness: LearningHarnessState::default(),
         }
     }
@@ -1182,6 +1301,7 @@ impl LessonsState {
                         LessonTopic::HedgeFundJourney,
                         LessonTopic::FinancialRatios,
                         LessonTopic::ExecutionAndAccounting,
+                        LessonTopic::QuantDeskAndCareers,
                     ] {
                         let (held, total) = self.harness.graph.held_count_for_topic(topic);
                         let suffix = if total > 0 && held == total {
@@ -1214,6 +1334,7 @@ impl LessonsState {
                         LessonTopic::HedgeFundJourney => self.show_hedge_fund_controls(ui),
                         LessonTopic::FinancialRatios => self.show_ratios_controls(ui),
                         LessonTopic::ExecutionAndAccounting => self.show_exec_accounting_controls(ui),
+                        LessonTopic::QuantDeskAndCareers => self.show_quant_desk_controls(ui),
                     }
 
                     match self.topic {
@@ -1247,6 +1368,16 @@ impl LessonsState {
                                 );
                             });
                         }
+                        LessonTopic::QuantDeskAndCareers => {
+                            ui.separator();
+                            ui.collapsing("Companion Guide", |ui| {
+                                ui.small("Read the web guide:");
+                                ui.hyperlink_to(
+                                    "QuantInvests Learn — Systematic Quant Desk & Career Paths",
+                                    "https://app.quantinvests.com/learn/quant-desk-and-career-path",
+                                );
+                            });
+                        }
                         _ => {}
                     }
                 });
@@ -1270,6 +1401,7 @@ impl LessonsState {
                     LessonTopic::HedgeFundJourney => self.show_hedge_fund_visual(ui),
                     LessonTopic::FinancialRatios => self.show_ratios_visual(ui),
                     LessonTopic::ExecutionAndAccounting => self.show_exec_accounting_visual(ui),
+                    LessonTopic::QuantDeskAndCareers => self.show_quant_desk_visual(ui),
                 }
             }
         });
@@ -3426,6 +3558,277 @@ impl LessonsState {
             }
         }
     }
+
+    fn show_quant_desk_controls(&mut self, ui: &mut egui::Ui) {
+        ui.label(egui::RichText::new("Quant Desk Workbench").strong());
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.qd_tab, QuantDeskTab::RolesAndLoop, "Roles & Loop");
+            ui.selectable_value(
+                &mut self.qd_tab,
+                QuantDeskTab::HorizonComparator,
+                "Desk Horizons",
+            );
+            ui.selectable_value(
+                &mut self.qd_tab,
+                QuantDeskTab::PortfolioReadiness,
+                "Portfolio Scorer",
+            );
+        });
+        ui.separator();
+
+        match self.qd_tab {
+            QuantDeskTab::RolesAndLoop => {
+                ui.small("Inspect a role on a systematic desk:");
+                for role in [
+                    QuantRole::Researcher,
+                    QuantRole::Trader,
+                    QuantRole::StrategyDev,
+                    QuantRole::CoreInfraEng,
+                    QuantRole::RiskAnalyst,
+                ] {
+                    ui.radio_value(&mut self.qd_role, role, role.label());
+                }
+            }
+            QuantDeskTab::HorizonComparator => {
+                ui.small("Compare engineering & trading priorities:");
+                for env in [
+                    DeskEnvironment::PropHft,
+                    DeskEnvironment::SystematicEod,
+                    DeskEnvironment::BankFrontOffice,
+                ] {
+                    ui.radio_value(&mut self.qd_env, env, env.label());
+                }
+            }
+            QuantDeskTab::PortfolioReadiness => {
+                ui.small("Toggle what your public GitHub project includes:");
+                ui.checkbox(
+                    &mut self.qd_portfolio.reproducible_api_pipeline,
+                    "Reproducible API / data pipeline",
+                );
+                ui.checkbox(
+                    &mut self.qd_portfolio.explicit_slippage_model,
+                    "Explicit spread & slippage model",
+                );
+                ui.checkbox(
+                    &mut self.qd_portfolio.automated_unit_tests,
+                    "Automated unit & accounting tests",
+                );
+                ui.checkbox(
+                    &mut self.qd_portfolio.intact_drawdown_ledger,
+                    "Intact paper-trading drawdown ledger",
+                );
+                ui.checkbox(
+                    &mut self.qd_portfolio.out_of_sample_validation,
+                    "Out-of-sample / walk-forward test",
+                );
+                ui.separator();
+                ui.small("Common hiring red flags:");
+                ui.checkbox(
+                    &mut self.qd_portfolio.red_flag_in_sample_only,
+                    "Red flag: tuned in-sample only",
+                );
+                ui.checkbox(
+                    &mut self.qd_portfolio.red_flag_zero_costs,
+                    "Red flag: zero modeled transaction costs",
+                );
+            }
+        }
+    }
+
+    fn show_quant_desk_visual(&self, ui: &mut egui::Ui) {
+        ui.heading("10. How a Systematic Quant Desk Works (Trader, Researcher & Developer Paths)");
+        ui.label(
+            "Real systematic desks separate finding an idea, building the software that runs it, executing inside risk caps, and reconciling every dollar afterwards.",
+        );
+        ui.add_space(6.0);
+
+        match self.qd_tab {
+            QuantDeskTab::RolesAndLoop => {
+                ui.group(|ui| {
+                    ui.strong("The Continuous Desk Feedback Loop");
+                    ui.label(
+                        "1. Quant Researcher (hypothesis & stats)  ->  2. Quant Developer (pipeline, tests, backtester)  ->  3. Quant Trader (live execution, slippage, PnL)  ->  4. Risk & Ledger Reconciliation (cash + holdings = NAV)  ->  feeds real slippage & regime breaks back to Research.",
+                    );
+                });
+                ui.add_space(8.0);
+
+                let (objective, daily_work, stack, metric, handoff) = match self.qd_role {
+                    QuantRole::Researcher => (
+                        "Design and validate statistically grounded signals while guarding against overfitting and target leakage.",
+                        "Formulate hypotheses, align historical time series, run out-of-sample tests, study signal decay and regime breaks.",
+                        "Python (Pandas, NumPy, SciPy, scikit-learn / PyTorch), probability, time-series statistics.",
+                        "Out-of-sample signal stability, turnover-adjusted Sharpe, and low live-vs-backtest decay.",
+                        "Hands clean signal specs to Quant Developers and receives live slippage & drawdown diagnostics from Quant Traders.",
+                    ),
+                    QuantRole::Trader => (
+                        "Execute systematic strategies in live markets, manage exposures/drawdowns, and monitor execution quality.",
+                        "Review overnight macro/breadth context, inspect directional flips, monitor fills & risk limits, attribute daily PnL.",
+                        "Python/SQL analytics, risk & exposure monitors, order-routing and execution quality dashboards.",
+                        "Net PnL vs. risk budget, implementation shortfall (slippage), and zero limit breaches.",
+                        "Provides the crucial execution feedback loop (spreads, partial fills, regime shifts) that keeps research honest.",
+                    ),
+                    QuantRole::StrategyDev => (
+                        "Sit alongside researchers and traders to translate research models into tested, production-ready strategy and backtest code.",
+                        "Build vectorized backtesters, execution simulators, feature validation, and live strategy runners without look-ahead bias.",
+                        "Python, Rust / C++, SQL, automated unit testing, numerical precision for accounting.",
+                        "Zero research-to-production bugs, faithful friction simulation, and reproducible daily runs.",
+                        "Bridges Researcher prototypes into production code that Core Infrastructure engineers deploy reliably.",
+                    ),
+                    QuantRole::CoreInfraEng => (
+                        "Build and maintain the shared data pipelines, APIs, storage engines, and deployment infrastructure powering the desk.",
+                        "Design market-data ingestion, schema validation, REST/broker APIs, rate limiting, observability, and uptime guarantees.",
+                        "Rust / C++ / Go / Python, PostgreSQL / time-series DBs, Docker, CI/CD, networking & security.",
+                        "Pipeline uptime, data integrity (zero silent corruptions), API reliability, and latency budgets.",
+                        "Delivers trustworthy historical & live feeds so researchers and traders never act on stale or broken data.",
+                    ),
+                    QuantRole::RiskAnalyst => (
+                        "Enforce independent position caps, concentration bounds, drawdown limits, and end-of-day ledger reconciliation.",
+                        "Audit single-name caps (e.g., 8% max weight), gross/net exposure, split adjustments, and cash + open MV == NAV.",
+                        "Python, SQL, factor/covariance risk models, double-entry audit scripts.",
+                        "Zero unflagged accounting drift, zero catastrophic single-name concentration.",
+                        "Holds veto authority over any strategy or trade that breaches exposure or ledger integrity rules.",
+                    ),
+                };
+
+                ui.group(|ui| {
+                    ui.heading(self.qd_role.label());
+                    ui.separator();
+                    ui.label(egui::RichText::new("Primary Objective").strong());
+                    ui.label(objective);
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new("Daily Responsibilities").strong());
+                    ui.label(daily_work);
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new("Core Technical Stack").strong());
+                    ui.label(stack);
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new("How Success Is Measured").strong());
+                    ui.label(metric);
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new("Desk Handoff & Feedback Loop").strong());
+                    ui.label(handoff);
+                });
+            }
+            QuantDeskTab::HorizonComparator => {
+                let (horizon, capital, latency_w, research_w, risk_w, compliance_w, note) =
+                    match self.qd_env {
+                        DeskEnvironment::PropHft => (
+                            "Microseconds to minutes (intraday / market making)",
+                            "Firm proprietary capital",
+                            0.95_f32,
+                            0.70_f32,
+                            0.85_f32,
+                            0.55_f32,
+                            "Competes heavily on C++/Rust systems speed, order-book microstructure, and queue priority. Engineering latency dominates.",
+                        ),
+                        DeskEnvironment::SystematicEod => (
+                            "Multi-day to multi-week (end-of-day rebalancing)",
+                            "Client / fund capital (or simulated paper capital on QuantInvests)",
+                            0.20_f32,
+                            0.95_f32,
+                            0.95_f32,
+                            0.75_f32,
+                            "Where QuantInvests fits: 44 tracked equities & ETFs, daily close fills, 8% per-position cap, and full ledger reconciliation. Clean data, turnover control, and risk caps matter far more than microsecond colocation.",
+                        ),
+                        DeskEnvironment::BankFrontOffice => (
+                            "Intraday to multi-week (client liquidity & hedging)",
+                            "Bank balance sheet & client flow",
+                            0.65_f32,
+                            0.65_f32,
+                            0.90_f32,
+                            0.98_f32,
+                            "Centers on managing client inventory risk, pricing liquidity accurately, and meeting strict regulatory and capital-adequacy rules.",
+                        ),
+                    };
+
+                ui.group(|ui| {
+                    ui.heading(self.qd_env.label());
+                    ui.label(format!("Typical Horizon: {horizon}"));
+                    ui.label(format!("Capital Source: {capital}"));
+                    ui.separator();
+
+                    for (lbl, val) in [
+                        ("Sub-millisecond Latency Priority", latency_w),
+                        ("Cross-Market Signal & Regime Research", research_w),
+                        ("Risk Caps & Ledger Reconciliation", risk_w),
+                        ("Regulatory & Client-Flow Compliance", compliance_w),
+                    ] {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{lbl}:"));
+                            ui.add(
+                                egui::ProgressBar::new(val)
+                                    .desired_width(240.0)
+                                    .text(format!("{}%", (val * 100.0).round() as u32)),
+                            );
+                        });
+                    }
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new(note).italics());
+                });
+
+                ui.add_space(8.0);
+                ui.group(|ui| {
+                    ui.strong("The Daily EOD Systematic Desk Routine");
+                    ui.label("1. Market Breadth & Macro Context (check whether participation is broad or narrow).");
+                    ui.label("2. Post-Close Signals & Directional Flips (separate routine resizes from sign reversals).");
+                    ui.label("3. Position Sizing & Caps (enforce 8% single-name cap and risk-parity/exposure budgets).");
+                    ui.label("4. Execution & Immutable Logging (record fills without rewriting losing streaks).");
+                    ui.label("5. End-of-Day Ledger Reconciliation (verify cash + open market value == NAV).");
+                });
+            }
+            QuantDeskTab::PortfolioReadiness => {
+                let res = compute_portfolio_readiness(self.qd_portfolio);
+                let color = if res.score_pct >= 80 && res.red_flags == 0 {
+                    egui::Color32::from_rgb(56, 189, 128)
+                } else if res.score_pct >= 50 {
+                    egui::Color32::from_rgb(245, 158, 11)
+                } else {
+                    egui::Color32::from_rgb(239, 68, 68)
+                };
+
+                ui.group(|ui| {
+                    ui.heading("GitHub Quant / Quant-Dev Portfolio Readiness");
+                    ui.add(
+                        egui::ProgressBar::new(f32::from(res.score_pct) / 100.0)
+                            .fill(color)
+                            .text(format!(
+                                "Readiness Score: {}%  ({} verified controls, {} red flag(s))",
+                                res.score_pct, res.strengths, res.red_flags
+                            )),
+                    );
+                    ui.add_space(4.0);
+                    ui.colored_label(color, res.verdict);
+                });
+
+                ui.add_space(8.0);
+                ui.group(|ui| {
+                    ui.strong("Recommended 5-Step Skill Order (Zero Hype, Working Code)");
+                    ui.label("1. Python & Time-Series Data — Pandas, NumPy, SciPy, SQL, clean date alignment without look-ahead bias.");
+                    ui.label("2. Software Engineering Hygiene — data structures, unit tests, deterministic ledger math, clean Git history.");
+                    ui.label("3. Probability & Statistics — distributions, return-based correlation/beta, out-of-sample testing, small-sample skepticism.");
+                    ui.label("4. Market Mechanics & Backtesting — order types, spreads/slippage, position caps, honest drawdown attribution.");
+                    ui.label("5. Systems, APIs & Compiled Languages — REST/rate-limit handling, schema validation, and Rust/C++ where needed.");
+                });
+
+                ui.add_space(8.0);
+                ui.group(|ui| {
+                    ui.strong("Build Real Proof With This Open-Source Workbench");
+                    ui.label("Use QuantInvests' free Data API + Historical Replay + this open-source Rust repo to practice reproducible ingestion, deterministic paper-ledger accounting, and friction-aware testing.");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.hyperlink_to(
+                            "Read the Quant Desk Guide (app.quantinvests.com/learn)",
+                            "https://app.quantinvests.com/learn/quant-desk-and-career-path",
+                        );
+                        ui.label("|");
+                        ui.hyperlink_to(
+                            "Open-Source Rust Repo (GitHub)",
+                            "https://github.com/Buddha23-RGB/quant-visualizer",
+                        );
+                    });
+                });
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -3609,5 +4012,33 @@ mod tests {
         assert!((before - 15.0).abs() < 1e-9);
         // Net income = 150 - 15 = 135; Equity = 700 => 19.2857%
         assert!(after.unwrap() > before);
+    }
+
+    #[test]
+    fn test_quant_desk_portfolio_readiness_scoring() {
+        let strong = compute_portfolio_readiness(PortfolioReadinessInput {
+            reproducible_api_pipeline: true,
+            explicit_slippage_model: true,
+            automated_unit_tests: true,
+            intact_drawdown_ledger: true,
+            out_of_sample_validation: true,
+            red_flag_in_sample_only: false,
+            red_flag_zero_costs: false,
+        });
+        assert_eq!(strong.score_pct, 100);
+        assert_eq!(strong.strengths, 5);
+        assert_eq!(strong.red_flags, 0);
+
+        let flawed = compute_portfolio_readiness(PortfolioReadinessInput {
+            reproducible_api_pipeline: true,
+            explicit_slippage_model: false,
+            automated_unit_tests: false,
+            intact_drawdown_ledger: false,
+            out_of_sample_validation: false,
+            red_flag_in_sample_only: true,
+            red_flag_zero_costs: true,
+        });
+        assert_eq!(flawed.score_pct, 0);
+        assert_eq!(flawed.red_flags, 2);
     }
 }

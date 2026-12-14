@@ -447,7 +447,7 @@ pub fn propositions_for_topic(topic: LessonTopic) -> Vec<&'static Proposition> {
 }
 
 // ---------------------------------------------------------------------------
-// 27 Atomic Propositions (3 chained steps per LessonTopic) + Cross-Topic Edges
+// 32 Atomic Propositions across 10 LessonTopics (3 each for Lessons 1-9, 5 for Lesson 10) + Cross-Topic Edges
 // ---------------------------------------------------------------------------
 pub const CURRICULUM: &[Proposition] = &[
     // 1. Sectors
@@ -914,10 +914,100 @@ pub const CURRICULUM: &[Proposition] = &[
         correct_index: 1,
         repair_explanation: "ROE = Net Income / Equity. Cutting Equity via leveraged buybacks lifts the ratio mathematically without creating operating alpha — always pair ROE with ROIC and Net Debt/EBITDA.",
     },
+    // 10. Quant Desk Workflow & Career Paths
+    Proposition {
+        id: "qd_research_exec_loop",
+        topic: LessonTopic::QuantDeskAndCareers,
+        tier: StepTier::Foundation,
+        title: "Research-to-Execution Feedback Loop",
+        premises: &["desk_risk_limits_exist"],
+        statement: "Systematic desks separate Research (model design and statistical validation) from Execution (live orders, risk limits, slippage, and PnL), and rely on live execution feedback to repair fragile assumptions.",
+        lab_prompt: "In the Roles & Loop tab below, compare Quant Researcher and Quant Trader handoffs.",
+        question: "Why do institutional quant desks maintain a continuous feedback loop between Quant Traders and Quant Researchers instead of handing off a finished model once?",
+        choices: [
+            "Live execution reveals slippage, regime breaks, and market impact that historical backtests miss, allowing research to fix fragile assumptions.",
+            "Because researchers are not allowed to view historical price data.",
+            "So traders can disable risk limits whenever a model has a strong backtest.",
+        ],
+        correct_index: 0,
+        repair_explanation: "Historical data never captures every real-world fill or regime shift. Execution telemetry — slippage, turnover drag, and live drawdown behavior — feeds back into research so models adapt rather than silently decay.",
+    },
+    Proposition {
+        id: "qd_dev_two_lanes",
+        topic: LessonTopic::QuantDeskAndCareers,
+        tier: StepTier::Derivation,
+        title: "Quant Developer: Strategy Desk vs. Core Infrastructure",
+        premises: &["qd_research_exec_loop"],
+        statement: "Quant developers work across two main lanes: strategy-desk devs build backtesters, statistical models, and execution simulators alongside researchers, while core infrastructure engineers own data pipelines, APIs, databases, and platform uptime.",
+        lab_prompt: "Toggle between Quant Dev (Strategy Team) and Quant Dev (Core Tech / Infra) in the Roles & Loop tab below.",
+        question: "Which pair accurately distinguishes a strategy-desk Quant Developer from a core technology Quant Engineer?",
+        choices: [
+            "Strategy-desk devs focus on backtesting, signal modeling, and execution behavior; core technology engineers focus on data pipelines, storage, APIs, and platform reliability.",
+            "Strategy-desk devs never write code, while core technology engineers pick stocks by hand.",
+            "Infrastructure engineers never need to understand market data or accounting rules.",
+        ],
+        correct_index: 0,
+        repair_explanation: "Both lanes demand solid engineering and market literacy, but day-to-day ownership differs: strategy devs sit closest to alpha/backtest code, whereas infrastructure engineers own data pipelines, APIs, databases, uptime, and latency.",
+    },
+    Proposition {
+        id: "qd_desk_horizons",
+        topic: LessonTopic::QuantDeskAndCareers,
+        tier: StepTier::Derivation,
+        title: "Matching Desk Type & Time Horizon",
+        premises: &["qd_research_exec_loop"],
+        statement: "Prop/HFT desks compete on microsecond latency and order-book microstructure, whereas end-of-day systematic equity desks (like QuantInvests) compete on signal discipline, cross-market context, risk caps, and ledger integrity.",
+        lab_prompt: "Switch to the Desk Horizons tab below and compare Prop / HFT Desk against Systematic Equity / EOD Fund.",
+        question: "Why would optimizing sub-millisecond network latency be the wrong priority for an end-of-day systematic equity portfolio that rebalances at the daily close?",
+        choices: [
+            "At a daily-close horizon, outcomes are governed by signal quality, turnover friction, risk caps, and data/ledger integrity — not microsecond order-book speed.",
+            "Because daily-close systems do not use APIs or automated code.",
+            "Because equities cannot be traded systematically on daily bars.",
+        ],
+        correct_index: 0,
+        repair_explanation: "Match engineering effort to the strategy horizon: microsecond speed matters for HFT market-making, whereas EOD systematic portfolios win or lose on data alignment, turnover control, position caps, and ledger accuracy.",
+    },
+    Proposition {
+        id: "qd_daily_workflow",
+        topic: LessonTopic::QuantDeskAndCareers,
+        tier: StepTier::Derivation,
+        title: "The Systematic Daily Desk Routine",
+        premises: &[
+            "qd_desk_horizons",
+            "rp_dollar_vs_risk_weight",
+            "ea_spread_impact",
+        ],
+        statement: "A disciplined EOD desk loop runs in order: market breadth & macro context -> post-close signal & flip review -> sizing under risk caps -> consistent execution -> end-of-day ledger reconciliation (cash + open market value == NAV).",
+        lab_prompt: "Review the 5-step Daily EOD Systematic Desk Routine at the bottom of the Desk Horizons tab below.",
+        question: "After post-close signals arrive, what must happen alongside or after rebalancing to keep a systematic account trustworthy?",
+        choices: [
+            "Wait until quarter-end to check balances so daily noise averages out.",
+            "Enforce single-name risk caps before execution and reconcile cash, open holdings, and NAV against the immutable trade ledger afterwards.",
+            "Manually delete losing fills before saving the transaction log.",
+        ],
+        correct_index: 1,
+        repair_explanation: "Risk caps and post-trade reconciliation are non-negotiable daily steps. Confirming cash + marked holdings == NAV catches accounting or data-feed drift immediately instead of weeks later.",
+    },
+    Proposition {
+        id: "qd_verifiable_portfolio",
+        topic: LessonTopic::QuantDeskAndCareers,
+        tier: StepTier::Goal,
+        title: "Proving Skill With Reproducible Code, Not Cherry-Picked Curves",
+        premises: &["qd_dev_two_lanes", "qd_daily_workflow", "ea_spread_impact"],
+        statement: "A credible quant or quant-developer GitHub portfolio ships reproducible data pipelines, automated tests, explicit slippage/friction assumptions, and intact drawdown logs — never frictionless in-sample curves.",
+        lab_prompt: "Open the Portfolio Scorer tab below and toggle red flags (in-sample only, zero costs) to see how hiring readiness drops.",
+        question: "Two candidates apply for a Quant Developer role. Which GitHub repository carries stronger evidence of real-world readiness?",
+        choices: [
+            "A notebook showing a +900% in-sample backtest with zero transaction costs, no unit tests, and hardcoded local CSV paths.",
+            "A tested repository that ingests versioned API data, validates missing bars/splits, models execution friction, reconciles a paper ledger, and logs drawdowns honestly.",
+            "A slide deck of trading buzzwords with no runnable code.",
+        ],
+        correct_index: 1,
+        repair_explanation: "Anyone can curve-fit a frictionless backtest. Hiring teams look for engineering rigor: reproducible data validation, explicit slippage modeling, unit tests, deterministic ledger arithmetic, and honest drawdown tracking.",
+    },
 ];
 
 // ---------------------------------------------------------------------------
-// 6 Unlabeled Cross-Topic Practice Scenarios (never name the lesson upfront!)
+// 8 Unlabeled Cross-Topic Practice Scenarios (never name the lesson upfront!)
 // ---------------------------------------------------------------------------
 pub const PRACTICE_SCENARIOS: &[PracticeScenario] = &[
     PracticeScenario {
@@ -1011,6 +1101,42 @@ pub const PRACTICE_SCENARIOS: &[PracticeScenario] = &[
         correct_index: 1,
         hint: "What is the one asset included in Current Ratio that Quick Ratio removes, and how does DIO affect CCC?",
         repair_explanation: "Rising DIO traps cash in slow-moving stock: Current Ratio stays high because inventory counts as a current asset, while Quick Ratio exposes the shrinking liquid cushion.",
+    },
+    PracticeScenario {
+        id: "prac_desk_feedback_loop",
+        related_propositions: &[
+            "qd_research_exec_loop",
+            "qd_daily_workflow",
+            "ea_spread_impact",
+        ],
+        scenario: "An engineer builds a Python strategy that rebalances 25 stocks every daily close with zero modeled spread, deploys it once, never verifies whether cash + holdings equals reported equity, and never feeds live fill slippage back to research.",
+        question: "Which two core systematic desk safeguards are missing here?",
+        choices: [
+            "The research-to-execution feedback loop (friction/slippage validation) AND daily post-trade ledger reconciliation.",
+            "Sub-millisecond C++ colocation AND removing per-position risk caps.",
+            "Resetting the paper account every Friday AND hiding losing weeks.",
+        ],
+        correct_index: 0,
+        hint: "Look at what happens after deployment: is live execution reality flowing back to research, and is the accounting ledger verified?",
+        repair_explanation: "At a daily-close horizon, skipping execution-friction feedback lets thin simulated edges evaporate in live markets, while skipping ledger reconciliation allows silent accounting or feed drift to accumulate.",
+    },
+    PracticeScenario {
+        id: "prac_career_lane_proof",
+        related_propositions: &[
+            "qd_dev_two_lanes",
+            "qd_desk_horizons",
+            "qd_verifiable_portfolio",
+        ],
+        scenario: "You are building a public GitHub project for a Core Infrastructure Quant Developer role at a systematic equity firm. Option A is an untested microsecond crypto order-book parser; Option B is a tested REST API data pipeline + deterministic paper-ledger reconciler + friction-aware EOD replay engine.",
+        question: "Why is Option B the stronger match for that target role?",
+        choices: [
+            "Because infrastructure quant developers never work with APIs or databases.",
+            "It directly proves the exact day-to-day skills of that lane and horizon: reliable API/data pipelines, deterministic financial accounting, automated testing, and honest execution modeling.",
+            "Because systematic equity firms avoid unit tests.",
+        ],
+        correct_index: 1,
+        hint: "Match the portfolio artifact to both the desk horizon (systematic equity) and the engineering lane (core technology/infrastructure).",
+        repair_explanation: "Strong quant portfolios mirror real desk deliverables: reproducible data ingestion, schema validation, tested accounting math, and honest friction/drawdown reporting carry far more weight than flashy untested demos.",
     },
 ];
 
@@ -1736,21 +1862,29 @@ mod tests {
                 assert_ne!(prem, prop.id, "self-cycle on '{}'", prop.id);
             }
         }
-        // Verify every LessonTopic has 3 chained propositions (Foundation, Derivation, Goal)
-        for topic in [
-            LessonTopic::Sectors,
-            LessonTopic::IndexStocks,
-            LessonTopic::LongVsShort,
-            LessonTopic::TradingDeskLadder,
-            LessonTopic::RiskParityFund,
-            LessonTopic::OptionsAndGreeks,
-            LessonTopic::HedgeFundJourney,
-            LessonTopic::FinancialRatios,
-            LessonTopic::ExecutionAndAccounting,
+        // Verify every LessonTopic has its expected chained propositions (3 each for 1-9, 5 for Lesson 10)
+        for (topic, expected) in [
+            (LessonTopic::Sectors, 3),
+            (LessonTopic::IndexStocks, 3),
+            (LessonTopic::LongVsShort, 3),
+            (LessonTopic::TradingDeskLadder, 3),
+            (LessonTopic::RiskParityFund, 3),
+            (LessonTopic::OptionsAndGreeks, 3),
+            (LessonTopic::HedgeFundJourney, 3),
+            (LessonTopic::FinancialRatios, 3),
+            (LessonTopic::ExecutionAndAccounting, 3),
+            (LessonTopic::QuantDeskAndCareers, 5),
         ] {
             let list = propositions_for_topic(topic);
-            assert_eq!(list.len(), 3, "expected 3 steps for {:?}", topic);
+            assert_eq!(
+                list.len(),
+                expected,
+                "expected {expected} steps for {:?}",
+                topic
+            );
         }
+        assert_eq!(CURRICULUM.len(), 32);
+        assert_eq!(PRACTICE_SCENARIOS.len(), 8);
         // Verify all practice scenarios reference real propositions
         for sc in PRACTICE_SCENARIOS {
             assert!(sc.correct_index < sc.choices.len());
