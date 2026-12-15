@@ -4,7 +4,6 @@ use crate::config::{
     DEFAULT_OFFICIAL_API_BASE_URL, DEFAULT_TIINGO_API_URL,
 };
 use eframe::egui;
-use std::path::Path;
 
 /// Editable form state for the in-app Settings tab (covers every `.env.example` field).
 #[derive(Debug, Clone)]
@@ -738,7 +737,7 @@ pub fn draw_settings_tab(
                                 ));
                             }
 
-                            let env_exists = Path::new(DEFAULT_ENV_PATH).exists();
+                            let env_exists = AppConfig::discover_env_file().is_some();
                             if ui
                                 .add_enabled(env_exists, egui::Button::new("Reload from .env"))
                                 .on_hover_text(if env_exists {

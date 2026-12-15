@@ -20,7 +20,7 @@ mod updater;
 use analytics::TrendRegime;
 use client::{ApiCommand, ApiEvent, ApiWorker};
 use companion::{CompanionAgent, DEFAULT_BRAIN_PATH, KnowledgeDomain, knowledge_cards};
-use config::{ApiProfile, AppConfig, ByoHistoryProvider, DEFAULT_ENV_PATH};
+use config::{ApiProfile, AppConfig, ByoHistoryProvider};
 use csv_import::CsvImportResult;
 use dialogs::{
     CsvImportDialogAction, CsvImportDialogState, LoginDialogAction, LoginDialogState,
@@ -387,6 +387,12 @@ impl QuantApp {
         };
         app.seed_history(40);
         if app.config.is_online_configured() && app.config.profile == ApiProfile::Official {
+            if app.config.api_key.is_none() && app.config.api_token.is_none() {
+                app.status_note = Some(
+                    "Official API active without an API key — paste your qi_... key in Settings (or API Key / Login) to unlock Portfolio & Targets."
+                        .to_string(),
+                );
+            }
             app.updater
                 .check_for_updates(app.config.api_base_url.as_deref(), app.egui_ctx.clone());
         }
@@ -3306,7 +3312,8 @@ impl eframe::App for QuantApp {
                 self.reconnect_worker(msg);
             }
             SettingsTabAction::SaveToEnvAndApply(next_cfg) => {
-                let save_res = next_cfg.save_to_env_file(Path::new(DEFAULT_ENV_PATH));
+                let env_path = AppConfig::resolve_default_env_path();
+                let save_res = next_cfg.save_to_env_file(&env_path);
                 self.config = *next_cfg;
                 self.login_dialog.sync_from_config(&self.config);
                 self.settings_tab.sync_from_config(&self.config);
@@ -3314,7 +3321,7 @@ impl eframe::App for QuantApp {
                     Ok(()) => {
                         let msg = format!(
                             "Saved to {} and applied ({})",
-                            DEFAULT_ENV_PATH,
+                            env_path.display(),
                             self.config.profile.label()
                         );
                         self.settings_tab.feedback = Some((msg.clone(), false));
@@ -3333,14 +3340,16 @@ impl eframe::App for QuantApp {
                 }
             }
             SettingsTabAction::ReloadFromEnv => {
-                match AppConfig::reload_from_env_file(Path::new(DEFAULT_ENV_PATH)) {
+                let env_path = AppConfig::discover_env_file()
+                    .unwrap_or_else(AppConfig::resolve_default_env_path);
+                match AppConfig::reload_from_env_file(&env_path) {
                     Ok(reloaded) => {
                         self.config = reloaded;
                         self.login_dialog.sync_from_config(&self.config);
                         self.settings_tab.sync_from_config(&self.config);
                         let msg = format!(
                             "Reloaded configuration from {} ({})",
-                            DEFAULT_ENV_PATH,
+                            env_path.display(),
                             self.config.profile.label()
                         );
                         self.settings_tab.feedback = Some((msg.clone(), false));

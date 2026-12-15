@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::env;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const DEFAULT_ENV_PATH: &str = ".env";
 pub const DEFAULT_OFFICIAL_API_BASE_URL: &str = "https://quant-api.quantinvests.com";
@@ -321,9 +321,86 @@ impl AppConfig {
         }
     }
 
-    /// Loads `.env` if present and builds configuration from environment variables.
+    fn file_looks_like_quant_env(path: &Path) -> bool {
+        let Ok(meta) = fs::metadata(path) else {
+            return false;
+        };
+        if !meta.is_file() || meta.len() == 0 || meta.len() > 256 * 1024 {
+            return false;
+        }
+        let Ok(text) = fs::read_to_string(path) else {
+            return false;
+        };
+        text.lines().any(|line| {
+            let trimmed = line.trim();
+            trimmed.starts_with("QUANT_API_KEY=")
+                || trimmed.starts_with("QUANT_API_PROFILE=")
+                || trimmed.starts_with("QUANT_OFFICIAL_API_BASE_URL=")
+                || trimmed.starts_with("QUANTINVESTS_API_KEY=")
+        })
+    }
+
+    /// Discovers a local QuantInvests `.env` file across working dir, executable dir,
+    /// browser-renamed Windows downloads (`_env`, `.env.txt`), and parent download dir
+    /// (for extracted zip subfolders). Non-`.env` and parent candidates are accepted only
+    /// when they explicitly declare a `QUANT_*` setting to avoid loading unrelated files.
+    pub fn discover_env_file_in(cwd: Option<&Path>, exe_dir: Option<&Path>) -> Option<PathBuf> {
+        // 1. Exact `.env` in current working directory or beside the executable
+        for dir in [cwd, exe_dir].into_iter().flatten() {
+            let exact = dir.join(DEFAULT_ENV_PATH);
+            if exact.is_file() {
+                return Some(exact);
+            }
+        }
+        // 2. Common Windows browser-renamed downloads in cwd or executable dir
+        for dir in [cwd, exe_dir].into_iter().flatten() {
+            for name in ["_env", ".env.txt", "env.txt", "env"] {
+                let cand = dir.join(name);
+                if Self::file_looks_like_quant_env(&cand) {
+                    return Some(cand);
+                }
+            }
+        }
+        // 3. Parent of executable dir (e.g. Downloads/.env when extracted into Downloads/quant-visualizer/)
+        if let Some(parent) = exe_dir.and_then(|d| d.parent()) {
+            for name in [DEFAULT_ENV_PATH, "_env", ".env.txt"] {
+                let cand = parent.join(name);
+                if Self::file_looks_like_quant_env(&cand) {
+                    return Some(cand);
+                }
+            }
+        }
+        None
+    }
+
+    /// Discovers the active `.env` file using the live process working directory and exe directory.
+    pub fn discover_env_file() -> Option<PathBuf> {
+        let cwd = env::current_dir().ok();
+        let exe_dir = env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+        Self::discover_env_file_in(cwd.as_deref(), exe_dir.as_deref())
+    }
+
+    /// Canonical path to write `.env` when saving from Settings (beside the executable when available).
+    pub fn resolve_default_env_path() -> PathBuf {
+        if let Some(exe_dir) = env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+        {
+            return exe_dir.join(DEFAULT_ENV_PATH);
+        }
+        PathBuf::from(DEFAULT_ENV_PATH)
+    }
+
+    /// Loads `.env` if present (including exe-dir and Windows browser-renamed fallbacks)
+    /// and builds configuration from environment variables.
     pub fn from_env() -> Self {
-        dotenvy::dotenv().ok();
+        if let Some(env_path) = Self::discover_env_file() {
+            let _ = dotenvy::from_path(&env_path);
+        } else {
+            dotenvy::dotenv().ok();
+        }
         Self::from_lookup(|key| env::var(key).ok())
     }
 
@@ -1014,5 +1091,86 @@ INJECTED=1"
 INJECTED=1"
         ));
         assert!(cfg.validate_for_use().is_err());
+    }
+
+    #[test]
+    fn test_discover_env_file_handles_exe_dir_browser_renames_and_parent_downloads() {
+        let base = std::env::temp_dir().join(format!(
+            "quant_visualizer_env_discover_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let downloads = base.join("Downloads");
+        let extracted = downloads.join("quant-visualizer-windows-x86_64");
+        let other_cwd = base.join("Desktop");
+        fs::create_dir_all(&extracted).expect("mkdir extracted");
+        fs::create_dir_all(&other_cwd).expect("mkdir cwd");
+
+        // 1. Unrelated parent .env (no QUANT_ keys) must NOT be picked up
+        fs::write(
+            downloads.join(".env"),
+            "OTHER_APP_KEY=123
+",
+        )
+        .expect("write unrelated");
+        assert_eq!(
+            AppConfig::discover_env_file_in(Some(&other_cwd), Some(&extracted)),
+            None
+        );
+
+        // 2. Parent Downloads/_env with QUANT_API_KEY IS discovered from extracted subfolder
+        let parent_renamed = downloads.join("_env");
+        fs::write(
+            &parent_renamed,
+            "QUANT_API_PROFILE=official
+QUANT_API_KEY=qi_test_parent_key
+",
+        )
+        .expect("write parent _env");
+        assert_eq!(
+            AppConfig::discover_env_file_in(Some(&other_cwd), Some(&extracted)),
+            Some(parent_renamed.clone())
+        );
+
+        // 3. Browser-renamed .env.txt beside the exe beats parent Downloads/_env
+        let exe_txt = extracted.join(".env.txt");
+        fs::write(
+            &exe_txt,
+            "QUANT_API_KEY=qi_test_exe_txt
+",
+        )
+        .expect("write exe .env.txt");
+        assert_eq!(
+            AppConfig::discover_env_file_in(Some(&other_cwd), Some(&extracted)),
+            Some(exe_txt.clone())
+        );
+
+        // 4. Exact exe_dir/.env beats .env.txt
+        let exe_exact = extracted.join(".env");
+        fs::write(
+            &exe_exact,
+            "QUANT_API_KEY=qi_test_exe_exact
+",
+        )
+        .expect("write exe .env");
+        assert_eq!(
+            AppConfig::discover_env_file_in(Some(&other_cwd), Some(&extracted)),
+            Some(exe_exact.clone())
+        );
+
+        // 5. Exact cwd/.env takes highest priority
+        let cwd_exact = other_cwd.join(".env");
+        fs::write(
+            &cwd_exact,
+            "QUANT_API_KEY=qi_test_cwd_exact
+",
+        )
+        .expect("write cwd .env");
+        assert_eq!(
+            AppConfig::discover_env_file_in(Some(&other_cwd), Some(&extracted)),
+            Some(cwd_exact)
+        );
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

@@ -1,3 +1,11 @@
+## [0.1.7] - 2026-12-15
+
+### Fixed & Improved
+- **Windows-Safe `.env` Auto-Discovery (`src/config.rs`):**
+  - Automatically discovers your downloaded QuantInvests `.env` across: (1) current working directory `./.env`, (2) executable directory `<exe_dir>/.env` (fixes Desktop shortcut launches), (3) browser-renamed Windows downloads (`_env`, `.env.txt`, `env.txt`, `env` — only loaded when validated to contain `QUANT_API_KEY` / `QUANT_API_PROFILE` / `QUANT_OFFICIAL_API_BASE_URL`), and (4) parent folder `<exe_dir>/../.env` or `_env` (fixes extracting the release zip into `Downloads\quant-visualizer-windows-x86_64\` while `.env` sits in `Downloads\`, strictly validated for `QUANT_` keys so unrelated parent `.env` files are never touched).
+  - **Save / Reload alignment (`src/main.rs`, `src/settings_tab.rs`):** **Save to `.env` & Apply** writes directly beside `quant-visualizer.exe` (`AppConfig::resolve_default_env_path()`), and **Reload from `.env`** detects discovered `.env` paths cleanly.
+  - Shows a clear startup status hint whenever Official API mode is active without an API key so users know immediately where to paste their `qi_...` key.
+
 ## [0.1.6] - 2026-12-14
 
 ### Added
